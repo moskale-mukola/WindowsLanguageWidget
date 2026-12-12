@@ -25,6 +25,27 @@ by its buttons). The pin button SHALL toggle pinning. Position and pin state SHA
 - **WHEN** the user moves the widget and restarts the app
 - **THEN** the widget appears at the new position
 
+### Requirement: Always on an existing monitor
+The system SHALL save the widget position only when the user finishes dragging it, and only
+if the widget is then on a monitor. Moves made by the system (minimizing, monitors changing)
+SHALL NOT be saved. At startup the system SHALL use the saved position only if it is on a
+monitor that exists right now; otherwise it SHALL show the widget on the primary monitor and
+keep the saved position. After a display change the widget SHALL return to its saved
+position if that is on a monitor again, and otherwise it SHALL be moved onto a monitor if
+it is off-screen. The widget SHALL NOT stay minimized.
+
+#### Scenario: Saved position is off-screen
+- **WHEN** settings.json holds a position that is on no monitor (for example -25600,-25600)
+- **THEN** the widget starts visible on the primary monitor
+
+#### Scenario: Monitor not ready at logon
+- **WHEN** the widget was on a secondary monitor and that monitor appears only after the app started
+- **THEN** the widget first shows on the primary monitor and moves back to the secondary one when it appears
+
+#### Scenario: Minimized by the system
+- **WHEN** something minimizes the widget
+- **THEN** it restores itself, and its saved position does not change
+
 ### Requirement: Appearance
 The widget SHALL apply the settings scale, opacity, corner radius, background color, theme,
 visible buttons and custom CSS, and SHALL resize its window to fit the content.

@@ -4,6 +4,7 @@
 mod hook;
 mod keyboard;
 mod lock;
+mod placement;
 mod settings;
 mod toggle;
 
@@ -57,6 +58,93 @@ fn commit_settings(app: &AppHandle, state: &AppState, s: &Settings) {
         }
         None => s.save(&settings_path(app)),
     }
+}
+
+/// Set once in setup, for code that runs outside Tauri's callbacks (the
+/// widget's Win32 subclass procedure).
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+/// The monitors that exist right now, in physical pixels.
+fn monitors(w: &tauri::WebviewWindow) -> Vec<placement::Monitor> {
+    let primary = w.primary_monitor().ok().flatten().map(|m| *m.position());
+    w.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let (p, s) = (m.position(), m.size());
+            placement::Monitor {
+                x: p.x,
+                y: p.y,
+                w: s.width as i32,
+                h: s.height as i32,
+                scale: m.scale_factor(),
+                primary: Some(*p) == primary,
+            }
+        })
+        .collect()
+}
+
+/// Put the widget where it belongs with the monitors that exist now (see
+/// placement::place). Runs at startup and after every display change, so the
+/// widget is never stranded off-screen and returns to its saved spot once
+/// that monitor is back. Never changes the saved position.
+/// `keep_current`: false at startup, where the current position is just
+/// wherever Windows first put the window and means nothing.
+fn place_widget(app: &AppHandle, keep_current: bool) {
+    let Some(w) = app.get_webview_window("widget") else {
+        return;
+    };
+    let saved = {
+        let state = app.state::<Arc<AppState>>();
+        let s = state.settings.lock().unwrap();
+        (s.pos_x, s.pos_y)
+    };
+    let mons = monitors(&w);
+    if mons.is_empty() {
+        return; // Display info unavailable: don't guess.
+    }
+    let size = w
+        .outer_size()
+        .map(|s| (s.width as i32, s.height as i32))
+        .unwrap_or((300, 80));
+    let current = w.outer_position().map(|p| (p.x, p.y)).ok();
+    let considered = current
+        .filter(|_| keep_current)
+        .unwrap_or((i32::MIN / 2, i32::MIN / 2));
+    let target = placement::place(saved, considered, size, &mons);
+    if Some(target) != current {
+        let _ = w.set_position(tauri::PhysicalPosition::new(target.0, target.1));
+    }
+}
+
+/// Persist the widget's position after the user finished dragging it. Only
+/// on-screen, non-minimized positions are saved: system moves (minimize to
+/// -32000,-32000, a monitor disappearing) must never reach settings.json.
+fn save_widget_position(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("widget") else {
+        return;
+    };
+    if w.is_minimized().unwrap_or(true) {
+        return;
+    }
+    let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) else {
+        return;
+    };
+    let size = (s.width as i32, s.height as i32);
+    let Some((x, y)) = placement::to_logical((p.x, p.y), size, &monitors(&w)) else {
+        return;
+    };
+    let state = app.state::<Arc<AppState>>();
+    let merged = {
+        let mut cur = state.settings.lock().unwrap();
+        if (cur.pos_x, cur.pos_y) == (x, y) {
+            return;
+        }
+        cur.pos_x = x;
+        cur.pos_y = y;
+        cur.clone()
+    };
+    commit_settings(app, &state, &merged);
 }
 
 /// Write the current in-memory settings to disk now.
@@ -227,11 +315,17 @@ fn notify_already_running() {
 #[cfg(not(windows))]
 fn notify_already_running() {}
 
-// Subclass proc that refuses activation on mouse clicks. Combined with
-// WS_EX_NOACTIVATE this guarantees clicking anywhere on the widget (including
-// the WebView2 client area, which otherwise grabs focus) never pulls the
-// foreground away from the game — so the layout indicator keeps tracking the
-// real active window in real time.
+// Subclass proc for the widget window:
+// - WM_MOUSEACTIVATE: refuse activation on clicks. Combined with
+//   WS_EX_NOACTIVATE this guarantees clicking anywhere on the widget
+//   (including the WebView2 client area, which otherwise grabs focus) never
+//   pulls the foreground away from the game.
+// - WM_EXITSIZEMOVE: the user finished dragging -> persist the position.
+//   This is the only place the position is saved.
+// - WM_DISPLAYCHANGE: monitors were added/removed/changed -> re-place.
+// - WM_SIZE/SIZE_MINIMIZED: something minimized the widget -> restore it.
+// Tauri window calls block on the UI thread, which is the thread running
+// this proc, so they go to a short-lived worker thread.
 #[cfg(windows)]
 unsafe extern "system" fn noactivate_subclass(
     hwnd: windows::Win32::Foundation::HWND,
@@ -243,9 +337,30 @@ unsafe extern "system" fn noactivate_subclass(
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
     use windows::Win32::UI::Shell::DefSubclassProc;
-    use windows::Win32::UI::WindowsAndMessaging::{MA_NOACTIVATE, WM_MOUSEACTIVATE};
-    if msg == WM_MOUSEACTIVATE {
-        return LRESULT(MA_NOACTIVATE as isize);
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ShowWindowAsync, MA_NOACTIVATE, SIZE_MINIMIZED, SW_SHOWNOACTIVATE, WM_DISPLAYCHANGE,
+        WM_EXITSIZEMOVE, WM_MOUSEACTIVATE, WM_SIZE,
+    };
+    match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_EXITSIZEMOVE => {
+            if let Some(app) = APP.get().cloned() {
+                std::thread::spawn(move || save_widget_position(&app));
+            }
+        }
+        WM_DISPLAYCHANGE => {
+            if let Some(app) = APP.get().cloned() {
+                std::thread::spawn(move || {
+                    // Let the new monitor layout settle first.
+                    std::thread::sleep(Duration::from_millis(500));
+                    place_widget(&app, true);
+                });
+            }
+        }
+        WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => {
+            let _ = ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
+        }
+        _ => {}
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
 }
@@ -382,13 +497,12 @@ fn main() {
             // keep it in sync with the lock state.
             toggle::init(config_file(&handle, "hotkey_backup.json"));
 
+            let _ = APP.set(handle.clone());
             if let Some(w) = app.get_webview_window("widget") {
                 let _ = w.set_always_on_top(settings.always_on_top);
-                let _ = w.set_position(tauri::LogicalPosition::new(
-                    settings.pos_x as f64,
-                    settings.pos_y as f64,
-                ));
             }
+            // Restore the saved position, but only onto a monitor that exists.
+            place_widget(&handle, false);
 
             #[cfg(windows)]
             make_noactivate(&handle);

@@ -1,7 +1,6 @@
 // Widget window (index.html). Pure helpers (hexToRgba) come from utils.js.
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
-const { getCurrentWindow } = window.__TAURI__.window;
 
 const card = document.getElementById("card");
 const langEl = document.getElementById("lang");
@@ -94,19 +93,9 @@ function persist(patch) {
   return invoke("update_settings", { patch });
 }
 
-// ---------- Position persistence ----------
-let moveTimer = null;
-getCurrentWindow().onMoved(({ payload }) => {
-  if (!settings) return;
-  clearTimeout(moveTimer);
-  moveTimer = setTimeout(async () => {
-    const factor = await getCurrentWindow().scaleFactor();
-    persist({
-      pos_x: Math.round(payload.x / factor),
-      pos_y: Math.round(payload.y / factor),
-    });
-  }, 400);
-});
+// Position is persisted by the backend when a drag ends (WM_EXITSIZEMOVE),
+// never from move events: system moves (minimize, monitor changes) must not
+// be saved. See src-tauri/src/placement.rs.
 
 // ---------- Live updates ----------
 listen("layout", (e) => applyStatus(e.payload.lang, e.payload.locked));

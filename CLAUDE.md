@@ -35,6 +35,7 @@ and pull request. For releases, see "Release" below.
 |---|---|
 | `src-tauri/src/main.rs` | App wiring: `AppState`, Tauri commands, tray, window setup, **enforcement thread** |
 | `src-tauri/src/settings.rs` | `Settings` struct, load/save, `apply_patch`, `reset_preserving_state` (pure, tested) |
+| `src-tauri/src/placement.rs` | Pure geometry: is a position on a monitor, where to put the widget, what to save (tested) |
 | `src-tauri/src/lock.rs` | `Lock` runtime state + pure decisions: `pick_external`, `needs_enforce`, `display_hkl` (tested) |
 | `src-tauri/src/keyboard.rs` | Win32 layout access: read the foreground window's HKL, request a switch, HKL to "EN"/"UK" |
 | `src-tauri/src/hook.rs` | Low-level keyboard hook (breaks Alt+Shift/Ctrl+Shift) + foreground WinEvent hook |
@@ -62,11 +63,14 @@ and pull request. For releases, see "Release" below.
 4. **The registry hard block must always be reversible.** Any path that sets
    `Toggle` to "3" must first write the backup file and the `RunOnce` entry. Unlock, exit and
    the next launch restore them. Keep `toggle::set_blocked` idempotent.
-5. **The hard block is opt-in** (`block_hotkeys` defaults to `false`), and `Win+Space` and the taskbar
+5. **Only user drags save the widget position** (`WM_EXITSIZEMOVE`, on-screen only), and
+   every restore goes through `placement::place`. Never persist positions from move events:
+   system moves (minimize at -32000, a monitor disappearing) made the widget permanently invisible.
+6. **The hard block is opt-in** (`block_hotkeys` defaults to `false`), and `Win+Space` and the taskbar
    indicator must keep working while locked.
-6. **The version is in three places:** `package.json`, `src-tauri/Cargo.toml` and
+7. **The version is in three places:** `package.json`, `src-tauri/Cargo.toml` and
    `src-tauri/tauri.conf.json`. A test enforces that they match.
-7. **Every `invoke("x")` in the frontend must be registered** in `generate_handler!` (tested),
+8. **Every `invoke("x")` in the frontend must be registered** in `generate_handler!` (tested),
    and every `data-i18n` key must exist in all `I18N` languages (tested).
 
 ## Safety rules for agents

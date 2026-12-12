@@ -87,7 +87,8 @@ invoke("toggle_lock") ───────────────────�
 invoke("reset_settings") ───────────────────▶ reset_preserving_state (keeps pos + locks)
 ```
 
-Who owns which keys: the widget sends `pos_x`, `pos_y` and `pos_locked`. The backend owns
+Who owns which keys: the backend writes `pos_x`/`pos_y` (see "Widget position" below),
+the widget sends `pos_locked`. The backend owns
 `layout_locked`. The settings panel sends everything else. Because only changed keys travel,
 a stale copy in one window can no longer overwrite another window's fields.
 
@@ -95,6 +96,27 @@ Files: `%APPDATA%\com.mykolamoskal.windowslanguagewidget\settings.json` (missing
 get their defaults, unknown fields are ignored, garbage falls back to defaults) and
 `hotkey_backup.json`, which exists only while the hard block is on or after a crash. The UI language
 is stored separately in the settings WebView's `localStorage` (`ui_lang`).
+
+## Widget position (`placement.rs` + the widget's subclass proc)
+
+The saved position is in logical pixels. All decisions are pure functions in
+`placement.rs`, tested against the owner's real 3-monitor layout.
+
+| When | What happens |
+|---|---|
+| Startup | `place_widget(keep_current=false)`: the saved position if it is on an existing monitor, else the center-top of the primary monitor. The saved value is **not** overwritten, so the widget can return later. |
+| `WM_EXITSIZEMOVE` (the user finished a drag) | `save_widget_position`: saved only if the window is not minimized and its center is on a monitor. **This is the only place the position is saved.** |
+| `WM_DISPLAYCHANGE` | After 500 ms, `place_widget(keep_current=true)`: back to the saved spot if that monitor exists again, else stay put if visible, else go to the primary monitor. |
+| `WM_SIZE` + `SIZE_MINIMIZED` | `ShowWindowAsync(SW_SHOWNOACTIVATE)`: the widget never stays minimized. |
+
+Why: before, every move event was saved from JS, including system moves. A minimized window
+sits at -32000,-32000, so the app saved -25600,-25600 (at 125%) and restored it on every start,
+leaving the widget permanently off-screen. Repro without a reboot: put
+`"pos_x": -25600, "pos_y": -25600` into settings.json and start the app, or minimize the
+widget with `ShowWindow(SW_MINIMIZE)` on an old build and restart.
+
+The subclass proc runs on the UI thread, and Tauri window calls block until the UI thread
+handles them, so the proc hands the work to a short-lived thread.
 
 ## Tauri commands
 

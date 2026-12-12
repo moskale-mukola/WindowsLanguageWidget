@@ -7,6 +7,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **The widget could stay invisible on every start** (the process, tray and settings kept
+  working) until its settings were deleted. Every move event was saved as the position,
+  including system moves: a minimized window sits at -32000,-32000, and windows get moved
+  when a monitor is missing at logon. On start, that position was restored without any
+  check. Now the position is saved only when the user finishes dragging, and only if it is
+  on a monitor. On start the saved position is used only if it is on an existing monitor
+  (otherwise the widget goes to the primary monitor, and the saved spot is kept). After a
+  display change the widget returns to its spot once that monitor is back, and a minimized
+  widget restores itself. Existing broken settings files recover automatically.
 - Settings panel and widget no longer overwrite each other's settings. Before, changing
   anything in Settings could reset the widget's saved position, pin state and lock state
   to stale values (and unpin the widget immediately). The backend now holds the only copy
