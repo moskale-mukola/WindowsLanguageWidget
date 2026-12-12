@@ -1,17 +1,9 @@
+// Settings panel (settings.html). Pure helpers (normHex, cmpVersions,
+// THEME_PRESETS) come from utils.js; I18N/applyI18n from i18n.js.
 const { invoke } = window.__TAURI__.core;
-const { emit, listen } = window.__TAURI__.event;
+const { listen } = window.__TAURI__.event;
 
 const PRESETS = ["1E1E1E", "000000", "2D2D30", "0F0F0F", "1A1A2E", "16213E", "0D1117", "3C3C3C"];
-
-// Baseline appearance applied when a theme is picked; sliders can still be
-// adjusted afterward on top of it.
-const THEME_PRESETS = {
-  "default": { bg_color: "1E1E1E", radius: 16, opacity: 100 },
-  "win11-light": { bg_color: "F3F3F3", radius: 10, opacity: 95 },
-  "win11-dark": { bg_color: "202020", radius: 10, opacity: 95 },
-  "minimal": { bg_color: "000000", radius: 6, opacity: 55 },
-  "futuristic": { bg_color: "0D0D14", radius: 8, opacity: 90 },
-};
 
 const els = {
   uiLang: document.getElementById("uiLang"),
@@ -37,12 +29,9 @@ const els = {
   exitBtn: document.getElementById("exitBtn"),
 };
 
+// Local mirror of the backend settings, refreshed from every
+// "settings-changed" broadcast (e.g. when the widget is moved or pinned).
 let settings = null;
-
-function normHex(v) {
-  v = v.replace("#", "").trim();
-  return /^[0-9a-fA-F]{6}$/.test(v) ? v.toUpperCase() : null;
-}
 
 function buildSwatches() {
   PRESETS.forEach((hex) => {
@@ -61,19 +50,20 @@ function markActiveSwatch(hex) {
   );
 }
 
-function apply() {
-  invoke("save_settings", { settings });
-  emit("settings-changed", settings);
+// Send only the fields this panel changed. The backend merges them, saves,
+// and broadcasts the full result to all windows (including the widget).
+function apply(patch) {
+  Object.assign(settings, patch);
+  invoke("update_settings", { patch });
 }
 
 function setColor(hex) {
   const n = normHex(hex);
   if (!n) return;
-  settings.bg_color = n;
   els.hex.value = "#" + n;
   els.colorPicker.value = "#" + n;
   markActiveSwatch(n);
-  apply();
+  apply({ bg_color: n });
 }
 
 // Fills every control from the current `settings` object.
@@ -98,12 +88,10 @@ function populateUI() {
 
 // ---------- Wiring ----------
 els.theme.addEventListener("change", () => {
-  settings.theme = els.theme.value;
-  const preset = THEME_PRESETS[settings.theme];
+  const patch = { theme: els.theme.value };
+  const preset = THEME_PRESETS[patch.theme];
   if (preset) {
-    settings.bg_color = preset.bg_color;
-    settings.radius = preset.radius;
-    settings.opacity = preset.opacity;
+    Object.assign(patch, preset);
     els.radius.value = preset.radius;
     els.radiusVal.textContent = preset.radius + "px";
     els.opacity.value = preset.opacity;
@@ -112,34 +100,30 @@ els.theme.addEventListener("change", () => {
     els.colorPicker.value = "#" + preset.bg_color;
     markActiveSwatch(preset.bg_color);
   }
-  apply();
+  apply(patch);
 });
 
 els.size.addEventListener("input", () => {
-  settings.scale = els.size.value / 100;
   els.sizeVal.textContent = els.size.value + "%";
-  apply();
+  apply({ scale: els.size.value / 100 });
 });
 
 els.opacity.addEventListener("input", () => {
-  settings.opacity = +els.opacity.value;
   els.opacityVal.textContent = els.opacity.value + "%";
-  apply();
+  apply({ opacity: +els.opacity.value });
 });
 
 els.radius.addEventListener("input", () => {
-  settings.radius = +els.radius.value;
   els.radiusVal.textContent = els.radius.value + "px";
-  apply();
+  apply({ radius: +els.radius.value });
 });
 
 els.colorPicker.addEventListener("input", () => setColor(els.colorPicker.value));
 els.hex.addEventListener("change", () => setColor(els.hex.value));
 
 els.aot.addEventListener("change", () => {
-  settings.always_on_top = els.aot.checked;
-  invoke("set_always_on_top", { value: settings.always_on_top });
-  apply();
+  invoke("set_always_on_top", { value: els.aot.checked });
+  apply({ always_on_top: els.aot.checked });
 });
 
 els.autostart.addEventListener("change", () => {
@@ -147,35 +131,20 @@ els.autostart.addEventListener("change", () => {
 });
 
 els.blockHotkeys.addEventListener("change", () => {
-  settings.block_hotkeys = els.blockHotkeys.checked;
-  apply();
+  apply({ block_hotkeys: els.blockHotkeys.checked });
 });
 
-els.showLock.addEventListener("change", () => {
-  settings.show_lock = els.showLock.checked;
-  apply();
-});
+els.showLock.addEventListener("change", () => apply({ show_lock: els.showLock.checked }));
+els.showPin.addEventListener("change", () => apply({ show_pin: els.showPin.checked }));
+els.showSettings.addEventListener("change", () => apply({ show_settings: els.showSettings.checked }));
 
-els.showPin.addEventListener("change", () => {
-  settings.show_pin = els.showPin.checked;
-  apply();
-});
-
-els.showSettings.addEventListener("change", () => {
-  settings.show_settings = els.showSettings.checked;
-  apply();
-});
-
-els.customCss.addEventListener("input", () => {
-  settings.custom_css = els.customCss.value;
-  apply();
-});
+els.customCss.addEventListener("input", () => apply({ custom_css: els.customCss.value }));
 
 els.resetBtn.addEventListener("click", async () => {
+  // reset_settings also broadcasts "settings-changed" to the widget.
   settings = await invoke("reset_settings");
   invoke("set_always_on_top", { value: settings.always_on_top });
   populateUI();
-  emit("settings-changed", settings);
 });
 
 els.uiLang.addEventListener("change", () => setUiLang(els.uiLang.value));
@@ -184,6 +153,12 @@ els.checkUpdate.addEventListener("click", () => checkForUpdate(true));
 
 els.exitBtn.addEventListener("click", () => invoke("quit_app"));
 
+// Keep the local mirror fresh (widget moves/pins/locks change it). The form
+// is NOT repopulated here: that would reset the caret while typing CSS.
+listen("settings-changed", (e) => {
+  settings = e.payload;
+});
+
 // Reflect autostart changes made from the tray menu while this panel is open.
 listen("autostart-changed", (e) => {
   els.autostart.checked = !!e.payload;
@@ -191,17 +166,6 @@ listen("autostart-changed", (e) => {
 
 // ---------- Update check ----------
 const REPO = "moskale-mukola/WindowsLanguageWidget";
-
-// Returns >0 if a>b, <0 if a<b, 0 if equal. Compares dot-separated numbers.
-function cmpVersions(a, b) {
-  const pa = a.replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
-  const pb = b.replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] || 0) - (pb[i] || 0);
-    if (d) return d;
-  }
-  return 0;
-}
 
 let currentVersion = "";
 
@@ -219,9 +183,19 @@ async function checkForUpdate(manual) {
     const rel = await res.json();
     const latest = (rel.tag_name || "").replace(/^v/, "");
     if (latest && cmpVersions(latest, currentVersion) > 0) {
-      const url = rel.html_url || `https://github.com/${REPO}/releases`;
-      const label = (dict.update_available || "Update available:") + " v" + latest;
-      statusEl.innerHTML = `<a href="${url}" target="_blank" rel="noopener">${label}</a>`;
+      // Build the link with DOM APIs (not innerHTML): the response is remote
+      // data and this page can invoke backend commands.
+      const a = document.createElement("a");
+      const url = String(rel.html_url || "");
+      a.href = url.startsWith("https://github.com/") ? url : `https://github.com/${REPO}/releases`;
+      // WebView2 would open target=_blank in its own bare popup window, so
+      // hand the URL to the system browser via the opener plugin instead.
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        window.__TAURI__.opener.openUrl(a.href);
+      });
+      a.textContent = (dict.update_available || "Update available:") + " v" + latest;
+      statusEl.replaceChildren(a);
     } else {
       statusEl.textContent = manual ? (dict.up_to_date || "Up to date") : "";
     }

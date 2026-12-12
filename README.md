@@ -103,7 +103,12 @@ Prerequisites:
 npm install
 npm run dev      # run in development
 npm run build    # produce the installer in src-tauri/target/release/bundle
+npm test         # JS (node:test) + Rust (cargo test) unit tests
 ```
+
+How it works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Behavior specs live in
+[`openspec/specs`](openspec/specs). The contribution workflow (including AI-assisted work) is in
+[docs/SDD.md](docs/SDD.md) and [CLAUDE.md](CLAUDE.md).
 
 ## Release
 

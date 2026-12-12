@@ -3,127 +3,66 @@
 
 mod hook;
 mod keyboard;
+mod lock;
+mod settings;
 mod toggle;
 
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WindowEvent, Wry};
 use tauri_plugin_autostart::ManagerExt;
 
-// ---------- Shared runtime state (used by the enforcement thread) ----------
-struct Lock {
-    layout_locked: bool,
-    target: usize,
-    last_enforce: Instant,
-    // Last foreground window that wasn't one of our own (widget/settings).
-    // Enforcement and lock-target capture act on this, not a fresh
-    // GetForegroundWindow() call, so opening the settings panel (which can
-    // steal focus) doesn't corrupt which app we're tracking.
-    last_external_hwnd: isize,
-    // Our own window handles, excluded when picking "the target app".
-    own_hwnds: Vec<isize>,
-    // The widget window specifically. If it ever becomes the foreground
-    // window (WebView2 grabs focus on click), we bounce focus straight back
-    // to last_external_hwnd so the game keeps the keyboard.
-    widget_hwnd: isize,
-    // Mirror of the corresponding Settings field, kept here so the
-    // enforcement loop can sync the blocking layers without re-reading
-    // the settings file. Drives both the keyboard hook and the
-    // registry-level hotkey disable.
-    block_hotkeys: bool,
-}
+use lock::Lock;
+use settings::Settings;
 
-impl Default for Lock {
-    fn default() -> Self {
-        Lock {
-            layout_locked: false,
-            target: 0,
-            last_enforce: Instant::now(),
-            last_external_hwnd: 0,
-            own_hwnds: Vec::new(),
-            widget_hwnd: 0,
-            block_hotkeys: false,
-        }
-    }
-}
-
+// Lock ordering: never hold `lock` and `settings` at the same time. Every
+// code path takes one, releases it, then (if needed) takes the other.
 struct AppState {
+    // Runtime lock state, shared with the enforcement thread.
     lock: Mutex<Lock>,
+    // The single in-memory copy of the persisted settings (source of truth).
+    settings: Mutex<Settings>,
     // The tray's "Autostart" check item, so the settings panel and the tray
     // menu stay in sync when either one toggles autostart.
     autostart_item: Mutex<Option<CheckMenuItem<Wry>>>,
+    // Debounced settings.json writer (see settings::spawn_debounced).
+    save_tx: OnceLock<Sender<()>>,
 }
 
-// ---------- Persisted settings ----------
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(default)]
-struct Settings {
-    scale: f64,
-    opacity: u32,     // 20..100 (percent, applied to card background)
-    radius: u32,      // corner radius in px
-    bg_color: String, // hex without '#'
-    always_on_top: bool,
-    pos_x: i32,
-    pos_y: i32,
-    layout_locked: bool,
-    pos_locked: bool,
-    show_lock: bool,
-    show_pin: bool,
-    show_settings: bool,
-    theme: String,
-    custom_css: String,
-    // Experimental single "hard block" switch. While locked it engages
-    // BOTH blocking layers: the keyboard hook (breaks Alt+Shift /
-    // Ctrl+Shift before the switch fires) and the registry-level disable
-    // (HKCU\Keyboard Layout\Toggle + SPI_SETLANGTOGGLE — the reliable one
-    // that games respect). Off by default because it writes to the
-    // registry; guarded by a backup file and a RunOnce restore entry.
-    // Win+Space and the taskbar indicator keep working either way.
-    block_hotkeys: bool,
-}
+/// How long settings must stay unchanged before they are written to disk.
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 
-impl Default for Settings {
-    fn default() -> Self {
-        Settings {
-            scale: 1.0,
-            opacity: 100,
-            radius: 16,
-            bg_color: "1E1E1E".into(),
-            always_on_top: true,
-            pos_x: 1000,
-            pos_y: 400,
-            layout_locked: false,
-            pos_locked: false,
-            show_lock: true,
-            show_pin: true,
-            show_settings: true,
-            theme: "default".into(),
-            custom_css: String::new(),
-            block_hotkeys: false,
-        }
-    }
+fn config_file(app: &AppHandle, file: &str) -> std::path::PathBuf {
+    settings::config_file(app.path().app_config_dir().ok(), file)
 }
 
 fn settings_path(app: &AppHandle) -> std::path::PathBuf {
-    let dir = app
-        .path()
-        .app_config_dir()
-        .unwrap_or_else(|_| std::env::temp_dir());
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join("settings.json")
+    config_file(app, "settings.json")
 }
 
-fn load_settings(app: &AppHandle) -> Settings {
-    match std::fs::read_to_string(settings_path(app)) {
-        Ok(txt) => serde_json::from_str(&txt).unwrap_or_default(),
-        Err(_) => Settings::default(),
+/// Broadcast the given settings to every window right away (each one
+/// replaces its local copy with the authoritative version) and schedule a
+/// debounced write to disk.
+fn commit_settings(app: &AppHandle, state: &AppState, s: &Settings) {
+    let _ = app.emit("settings-changed", s);
+    match state.save_tx.get() {
+        Some(tx) => {
+            let _ = tx.send(());
+        }
+        None => s.save(&settings_path(app)),
     }
+}
+
+/// Write the current in-memory settings to disk now.
+fn flush_settings(app: &AppHandle, state: &AppState) {
+    let s = state.settings.lock().unwrap().clone();
+    s.save(&settings_path(app));
 }
 
 /// Current external (non-own) foreground HWND + its keyboard layout.
@@ -132,55 +71,53 @@ fn load_settings(app: &AppHandle) -> Settings {
 /// widget briefly grabs focus. Falls back to a fresh GetForegroundWindow(),
 /// then to the last known external window.
 fn current_external(s: &mut Lock) -> (isize, usize) {
-    let tracked = hook::last_foreground();
-    let raw = keyboard::foreground_hwnd_raw();
-    if tracked != 0 && !s.own_hwnds.contains(&tracked) {
-        s.last_external_hwnd = tracked;
-    } else if raw != 0 && !s.own_hwnds.contains(&raw) {
-        s.last_external_hwnd = raw;
-    }
-    let hwnd = s.last_external_hwnd;
+    let hwnd = s.track_external(hook::last_foreground(), keyboard::foreground_hwnd_raw());
     (hwnd, keyboard::hwnd_hkl(hwnd))
+}
+
+/// Engage/release both hard-block layers (keyboard hook + registry) to
+/// match the current lock state. Idempotent, cheap when nothing changes.
+fn sync_block_layers(s: &Lock) {
+    let hard_block = s.hard_block();
+    hook::BLOCK_ACTIVE.store(hard_block, Ordering::Relaxed);
+    toggle::set_blocked(hard_block);
 }
 
 // ---------- Commands ----------
 #[tauri::command]
-fn get_settings(app: AppHandle) -> Settings {
-    load_settings(&app)
+fn get_settings(state: State<'_, Arc<AppState>>) -> Settings {
+    state.settings.lock().unwrap().clone()
 }
 
+/// Apply a partial update (only the changed keys), persist it, broadcast
+/// `settings-changed` to all windows and return the merged settings.
 #[tauri::command]
-fn save_settings(app: AppHandle, state: State<'_, Arc<AppState>>, settings: Settings) {
-    {
-        let mut s = state.lock.lock().unwrap();
-        s.block_hotkeys = settings.block_hotkeys;
-    }
-    if let Ok(txt) = serde_json::to_string_pretty(&settings) {
-        let _ = std::fs::write(settings_path(&app), txt);
-    }
+fn update_settings(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    patch: serde_json::Value,
+) -> Result<Settings, String> {
+    let merged = {
+        let mut cur = state.settings.lock().unwrap();
+        cur.apply_patch(&patch)?;
+        cur.clone()
+    };
+    state.lock.lock().unwrap().block_hotkeys = merged.block_hotkeys;
+    commit_settings(&app, &state, &merged);
+    Ok(merged)
 }
 
 /// Reset appearance/behavior to defaults, but keep the widget's current
-/// position and lock state — a "reset settings" click shouldn't yank the
-/// widget across the screen or drop an active lock mid-session.
+/// position and lock state (see Settings::reset_preserving_state).
 #[tauri::command]
 fn reset_settings(app: AppHandle, state: State<'_, Arc<AppState>>) -> Settings {
-    let current = load_settings(&app);
-    let d = Settings::default();
-    let merged = Settings {
-        pos_x: current.pos_x,
-        pos_y: current.pos_y,
-        layout_locked: current.layout_locked,
-        pos_locked: current.pos_locked,
-        ..d
+    let merged = {
+        let mut cur = state.settings.lock().unwrap();
+        *cur = cur.reset_preserving_state();
+        cur.clone()
     };
-    {
-        let mut s = state.lock.lock().unwrap();
-        s.block_hotkeys = merged.block_hotkeys;
-    }
-    if let Ok(txt) = serde_json::to_string_pretty(&merged) {
-        let _ = std::fs::write(settings_path(&app), txt);
-    }
+    state.lock.lock().unwrap().block_hotkeys = merged.block_hotkeys;
+    commit_settings(&app, &state, &merged);
     merged
 }
 
@@ -215,17 +152,26 @@ fn get_status(state: State<'_, Arc<AppState>>) -> serde_json::Value {
 }
 
 #[tauri::command]
-fn toggle_lock(state: State<'_, Arc<AppState>>) -> bool {
-    let mut s = state.lock.lock().unwrap();
-    s.layout_locked = !s.layout_locked;
-    if s.layout_locked {
-        let (_, hkl) = current_external(&mut s);
-        s.target = hkl;
-    }
-    let hard_block = s.layout_locked && s.block_hotkeys;
-    hook::BLOCK_ACTIVE.store(hard_block, Ordering::Relaxed);
-    toggle::set_blocked(hard_block);
-    s.layout_locked
+fn toggle_lock(app: AppHandle, state: State<'_, Arc<AppState>>) -> bool {
+    let locked = {
+        let mut s = state.lock.lock().unwrap();
+        s.layout_locked = !s.layout_locked;
+        if s.layout_locked {
+            let (_, hkl) = current_external(&mut s);
+            s.target = hkl;
+        }
+        sync_block_layers(&s);
+        s.layout_locked
+    };
+    // Persist the lock state here (not from the widget) so it can't be
+    // overwritten by another window's stale copy.
+    let merged = {
+        let mut cur = state.settings.lock().unwrap();
+        cur.layout_locked = locked;
+        cur.clone()
+    };
+    commit_settings(&app, &state, &merged);
+    locked
 }
 
 #[tauri::command]
@@ -337,8 +283,11 @@ fn main() {
 
     let state = Arc::new(AppState {
         lock: Mutex::new(Lock::default()),
+        settings: Mutex::new(Settings::default()),
         autostart_item: Mutex::new(None),
+        save_tx: OnceLock::new(),
     });
+    let exit_state = state.clone();
 
     tauri::Builder::default()
         // Single-instance guard MUST be the first plugin registered. When a
@@ -355,10 +304,13 @@ fn main() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
+        // Opens links in the user's default browser (the update link). Scoped
+        // to https://github.com/* in capabilities/default.json.
+        .plugin(tauri_plugin_opener::init())
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             get_settings,
-            save_settings,
+            update_settings,
             reset_settings,
             get_autostart,
             set_autostart,
@@ -402,8 +354,14 @@ fn main() {
                 s.widget_hwnd = widget_hwnd;
             }
 
-            // Restore persisted lock state + position/always-on-top.
-            let settings = load_settings(&handle);
+            // Load persisted settings into memory, then restore lock state.
+            let settings = Settings::load(&settings_path(&handle));
+            *state.settings.lock().unwrap() = settings.clone();
+            {
+                let (h, st) = (handle.clone(), state.clone());
+                let tx = settings::spawn_debounced(SAVE_DEBOUNCE, move || flush_settings(&h, &st));
+                let _ = state.save_tx.set(tx);
+            }
             {
                 let mut s = state.lock.lock().unwrap();
                 s.layout_locked = settings.layout_locked;
@@ -422,13 +380,8 @@ fn main() {
             // Registry-level hotkey disabling (the reliable layer): restore
             // leftovers from a crashed run, then let the enforcement loop
             // keep it in sync with the lock state.
-            toggle::init(
-                handle
-                    .path()
-                    .app_config_dir()
-                    .unwrap_or_else(|_| std::env::temp_dir())
-                    .join("hotkey_backup.json"),
-            );
+            toggle::init(config_file(&handle, "hotkey_backup.json"));
+
             if let Some(w) = app.get_webview_window("widget") {
                 let _ = w.set_always_on_top(settings.always_on_top);
                 let _ = w.set_position(tauri::LogicalPosition::new(
@@ -486,17 +439,12 @@ fn main() {
             // Enforcement itself always acts on the real observed layout of
             // the tracked external window (never a blindly-trusted
             // "target"), so a stuck/ignored request is retried correctly.
-            // The UI display, however, shows the stable locked-target label
-            // while locked instead of the raw observed value, so a brief
-            // Alt+Shift-then-snap-back doesn't flicker the widget.
-            // Throttles re-enforcement to 100ms to avoid hammering apps that
-            // ignore/fight the request while still correcting fast enough
-            // to feel instant.
+            // The UI shows the stable locked target (see lock::display_hkl).
             let st = state.clone();
             std::thread::spawn(move || {
                 let mut last: Option<(String, bool)> = None;
                 loop {
-                    let (hwnd, cur_hkl, locked, target, should_enforce) = {
+                    let (hwnd, cur_hkl, locked, target, can_enforce) = {
                         let mut s = st.lock.lock().unwrap();
                         // If our widget stole the foreground (WebView2 does this
                         // on click, even with WS_EX_NOACTIVATE), hand it right
@@ -510,29 +458,19 @@ fn main() {
                             keyboard::set_foreground(s.last_external_hwnd);
                         }
                         let (hwnd, cur_hkl) = current_external(&mut s);
-                        let can_enforce = s.last_enforce.elapsed() > Duration::from_millis(100);
-                        let should = can_enforce && s.layout_locked && s.target != 0;
+                        let can_enforce = s.last_enforce.elapsed() > lock::ENFORCE_THROTTLE;
                         // Keep both blocking layers in sync with lock state.
-                        let hard_block = s.layout_locked && s.block_hotkeys;
-                        hook::BLOCK_ACTIVE.store(hard_block, Ordering::Relaxed);
-                        toggle::set_blocked(hard_block);
-                        (hwnd, cur_hkl, s.layout_locked, s.target, should)
+                        sync_block_layers(&s);
+                        (hwnd, cur_hkl, s.layout_locked, s.target, can_enforce)
                     };
 
-                    if should_enforce
-                        && cur_hkl != 0
-                        && (cur_hkl & 0xFFFF) != (target & 0xFFFF)
-                    {
+                    if locked && can_enforce && lock::needs_enforce(cur_hkl, target) {
                         keyboard::apply_hkl_to(hwnd, target);
-                        let mut s = st.lock.lock().unwrap();
-                        s.last_enforce = Instant::now();
+                        st.lock.lock().unwrap().last_enforce = Instant::now();
                     }
 
-                    // While locked, display the stable target instead of the
-                    // raw observed value so a corrected Alt+Shift blip
-                    // doesn't flicker the widget.
-                    let display_hkl = if locked { target } else { cur_hkl };
-                    let cur = (keyboard::lang_of_hkl(display_hkl), locked);
+                    let display = lock::display_hkl(locked, target, cur_hkl);
+                    let cur = (keyboard::lang_of_hkl(display), locked);
                     if last.as_ref() != Some(&cur) {
                         let _ = handle.emit_to(
                             "widget",
@@ -541,7 +479,7 @@ fn main() {
                         );
                         last = Some(cur);
                     }
-                    std::thread::sleep(Duration::from_millis(80));
+                    std::thread::sleep(lock::POLL_INTERVAL);
                 }
             });
 
@@ -549,10 +487,12 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
-            // Whatever way the app exits, put the user's language hotkeys
-            // back (no-op if they weren't disabled).
+        .run(move |app, event| {
             if let tauri::RunEvent::Exit = event {
+                // Don't lose a change still waiting in the debounce window.
+                flush_settings(app, &exit_state);
+                // Whatever way the app exits, put the user's language hotkeys
+                // back (no-op if they weren't disabled).
                 toggle::set_blocked(false);
             }
         });

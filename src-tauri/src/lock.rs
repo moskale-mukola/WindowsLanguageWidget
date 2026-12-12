@@ -1,0 +1,164 @@
+//! Lock state and the pure decisions the enforcement loop makes.
+//!
+//! Everything here is plain data + logic (no Win32 calls), so the rules
+//! that decide *which window we track* and *when we snap the layout back*
+//! are unit-testable.
+
+use std::time::{Duration, Instant};
+
+/// Minimum gap between two snap-back requests. Throttles re-enforcement so
+/// we don't hammer apps that ignore/fight WM_INPUTLANGCHANGEREQUEST, while
+/// still correcting fast enough to feel instant.
+pub const ENFORCE_THROTTLE: Duration = Duration::from_millis(100);
+
+/// How often the background thread polls the foreground layout.
+pub const POLL_INTERVAL: Duration = Duration::from_millis(80);
+
+pub struct Lock {
+    pub layout_locked: bool,
+    /// HKL captured when the lock was engaged; 0 = unknown.
+    pub target: usize,
+    pub last_enforce: Instant,
+    // Last foreground window that wasn't one of our own (widget/settings).
+    // Enforcement and lock-target capture act on this, not a fresh
+    // GetForegroundWindow() call, so opening the settings panel (which can
+    // steal focus) doesn't corrupt which app we're tracking.
+    pub last_external_hwnd: isize,
+    // Our own window handles, excluded when picking "the target app".
+    pub own_hwnds: Vec<isize>,
+    // The widget window specifically. If it ever becomes the foreground
+    // window (WebView2 grabs focus on click), we bounce focus straight back
+    // to last_external_hwnd so the game keeps the keyboard.
+    pub widget_hwnd: isize,
+    // Mirror of Settings::block_hotkeys, so the enforcement loop can sync
+    // the blocking layers without touching the settings mutex.
+    pub block_hotkeys: bool,
+}
+
+impl Default for Lock {
+    fn default() -> Self {
+        Lock {
+            layout_locked: false,
+            target: 0,
+            last_enforce: Instant::now(),
+            last_external_hwnd: 0,
+            own_hwnds: Vec::new(),
+            widget_hwnd: 0,
+            block_hotkeys: false,
+        }
+    }
+}
+
+impl Lock {
+    /// Both blocking layers (keyboard hook + registry) are engaged only
+    /// while the layout is locked AND the user opted into the hard block.
+    pub fn hard_block(&self) -> bool {
+        self.layout_locked && self.block_hotkeys
+    }
+
+    /// Update `last_external_hwnd` from the WinEvent-tracked foreground
+    /// (preferred) or a fresh GetForegroundWindow() value, skipping our own
+    /// windows and nulls, and return the resulting window.
+    pub fn track_external(&mut self, tracked: isize, raw: isize) -> isize {
+        self.last_external_hwnd =
+            pick_external(tracked, raw, &self.own_hwnds, self.last_external_hwnd);
+        self.last_external_hwnd
+    }
+}
+
+/// Which window counts as "the app the user is in": the WinEvent-tracked
+/// foreground if it's a real external window, else the raw foreground if
+/// that is, else whatever we had before.
+pub fn pick_external(tracked: isize, raw: isize, own: &[isize], last: isize) -> isize {
+    if tracked != 0 && !own.contains(&tracked) {
+        tracked
+    } else if raw != 0 && !own.contains(&raw) {
+        raw
+    } else {
+        last
+    }
+}
+
+/// Should we snap the layout back? Compares only the HKL low word (the
+/// language id): the high word (device/layout variant) can legitimately
+/// differ for the same language.
+pub fn needs_enforce(cur_hkl: usize, target: usize) -> bool {
+    target != 0 && cur_hkl != 0 && (cur_hkl & 0xFFFF) != (target & 0xFFFF)
+}
+
+/// What the widget shows: the stable lock target while locked (so a brief
+/// Alt+Shift-then-snap-back doesn't flicker), the live layout otherwise.
+pub fn display_hkl(locked: bool, target: usize, cur_hkl: usize) -> usize {
+    if locked {
+        target
+    } else {
+        cur_hkl
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIDGET: isize = 100;
+    const SETTINGS: isize = 200;
+    const GAME: isize = 300;
+    const BROWSER: isize = 400;
+
+    #[test]
+    fn prefers_tracked_external_window() {
+        assert_eq!(pick_external(GAME, BROWSER, &[WIDGET, SETTINGS], 0), GAME);
+    }
+
+    #[test]
+    fn own_windows_never_become_the_target() {
+        let own = [WIDGET, SETTINGS];
+        // Tracked is ours -> fall back to raw.
+        assert_eq!(pick_external(WIDGET, GAME, &own, 0), GAME);
+        // Both ours -> keep the previous external window.
+        assert_eq!(pick_external(WIDGET, SETTINGS, &own, GAME), GAME);
+        // Nothing known -> stays 0.
+        assert_eq!(pick_external(0, WIDGET, &own, 0), 0);
+    }
+
+    #[test]
+    fn track_external_remembers_last_good_window() {
+        let mut l = Lock {
+            own_hwnds: vec![WIDGET],
+            ..Lock::default()
+        };
+        assert_eq!(l.track_external(GAME, 0), GAME);
+        assert_eq!(l.track_external(WIDGET, WIDGET), GAME);
+    }
+
+    #[test]
+    fn enforce_only_on_language_mismatch() {
+        let en = 0x0409_0409;
+        let uk = 0x0422_0422;
+        let en_other_variant = 0xF002_0409;
+        assert!(needs_enforce(uk, en));
+        assert!(!needs_enforce(en, en));
+        assert!(!needs_enforce(en_other_variant, en), "same language id");
+        assert!(!needs_enforce(0, en), "unknown current layout");
+        assert!(!needs_enforce(uk, 0), "no target captured");
+    }
+
+    #[test]
+    fn display_is_stable_while_locked() {
+        assert_eq!(display_hkl(true, 0x0409, 0x0422), 0x0409);
+        assert_eq!(display_hkl(false, 0x0409, 0x0422), 0x0422);
+    }
+
+    #[test]
+    fn hard_block_needs_lock_and_opt_in() {
+        let mut l = Lock {
+            block_hotkeys: true,
+            ..Lock::default()
+        };
+        assert!(!l.hard_block());
+        l.layout_locked = true;
+        assert!(l.hard_block());
+        l.block_hotkeys = false;
+        assert!(!l.hard_block());
+    }
+}

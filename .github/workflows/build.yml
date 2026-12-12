@@ -28,10 +28,14 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22  # `node --test` with a glob needs >= 21
 
       - name: Install frontend/CLI deps
         run: npm install
+
+      # Never publish a release that fails the test suite.
+      - name: Tests
+        run: npm test
 
       - name: Build and publish release
         uses: tauri-apps/tauri-action@v0
@@ -39,6 +43,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: "KeyboardLangLock ${{ github.ref_name }}"
+          releaseName: "WindowsLanguageWidget ${{ github.ref_name }}"
           releaseDraft: false
           prerelease: false

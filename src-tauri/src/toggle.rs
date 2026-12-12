@@ -41,7 +41,9 @@ static BACKUP_PATH: OnceLock<PathBuf> = OnceLock::new();
 // Some(original values) while the hotkeys are disabled; None otherwise.
 // A value of None inside the vec means "didn't exist before" (delete it
 // on restore instead of writing).
-static SAVED: Mutex<Option<Vec<(String, Option<String>)>>> = Mutex::new(None);
+/// (value name, original value or None if it did not exist).
+type Values = Vec<(String, Option<String>)>;
+static SAVED: Mutex<Option<Values>> = Mutex::new(None);
 
 pub fn init(backup_path: PathBuf) {
     // Crash recovery: a leftover backup means a previous run died while
@@ -57,10 +59,14 @@ pub fn init(backup_path: PathBuf) {
     let _ = BACKUP_PATH.set(backup_path);
 }
 
+// Create the key if it's missing (it doesn't exist on some fresh profiles,
+// where Windows just uses the default Alt+Shift) — otherwise disabling
+// would silently do nothing.
 fn open_key() -> Option<RegKey> {
     RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(TOGGLE_KEY, KEY_READ | KEY_WRITE)
+        .create_subkey_with_flags(TOGGLE_KEY, KEY_READ | KEY_WRITE)
         .ok()
+        .map(|(k, _)| k)
 }
 
 fn read_values() -> Vec<(String, Option<String>)> {
@@ -91,12 +97,14 @@ fn write_values(vals: &[(String, Option<String>)]) {
     }
 }
 
+// `reg add` defaults to REG_SZ, so `/t REG_SZ` is omitted to stay well under the
+// 260-character limit Windows applies to Run/RunOnce command lines.
 fn runonce_command(original: &[(String, Option<String>)]) -> String {
     let parts: Vec<String> = original
         .iter()
         .map(|(name, v)| match v {
             Some(v) => format!(
-                "reg add \"HKCU\\{}\" /v \"{}\" /t REG_SZ /d \"{}\" /f",
+                "reg add \"HKCU\\{}\" /v \"{}\" /d \"{}\" /f",
                 TOGGLE_KEY, name, v
             ),
             None => format!("reg delete \"HKCU\\{}\" /v \"{}\" /f", TOGGLE_KEY, name),
@@ -157,5 +165,47 @@ pub fn set_blocked(blocked: bool) {
             }
             clear_runonce();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vals(v: [Option<&str>; 3]) -> Vec<(String, Option<String>)> {
+        VALUE_NAMES
+            .iter()
+            .zip(v)
+            .map(|(n, v)| (n.to_string(), v.map(str::to_string)))
+            .collect()
+    }
+
+    #[test]
+    fn runonce_restores_existing_and_deletes_missing_values() {
+        let cmd = runonce_command(&vals([Some("1"), Some("2"), None]));
+        assert!(cmd.starts_with("cmd.exe /c "));
+        assert!(
+            cmd.contains(r#"reg add "HKCU\Keyboard Layout\Toggle" /v "Language Hotkey" /d "1" /f"#)
+        );
+        assert!(cmd.contains(r#"/v "Layout Hotkey" /d "2" /f"#));
+        assert!(cmd.contains(r#"reg delete "HKCU\Keyboard Layout\Toggle" /v "Hotkey" /f"#));
+        assert_eq!(cmd.matches(" & ").count(), 2);
+    }
+
+    #[test]
+    fn runonce_fits_windows_command_limit() {
+        // Worst case: every value present.
+        let cmd = runonce_command(&vals([Some("1"), Some("2"), Some("3")]));
+        assert!(cmd.len() < 260, "RunOnce command is {} chars", cmd.len());
+    }
+
+    #[test]
+    fn backup_format_roundtrips() {
+        // The crash-recovery file must parse back to exactly what was saved,
+        // including "value didn't exist" (None).
+        let original = vals([Some("1"), None, Some("3")]);
+        let txt = serde_json::to_string(&original).unwrap();
+        let back: Vec<(String, Option<String>)> = serde_json::from_str(&txt).unwrap();
+        assert_eq!(back, original);
     }
 }

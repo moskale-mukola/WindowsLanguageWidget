@@ -1,7 +1,7 @@
+// Widget window (index.html). Pure helpers (hexToRgba) come from utils.js.
 const { invoke } = window.__TAURI__.core;
-const { listen, emit } = window.__TAURI__.event;
-const { getCurrentWindow, LogicalPosition } = window.__TAURI__.window;
-const { Menu, MenuItem, CheckMenuItem } = window.__TAURI__.menu;
+const { listen } = window.__TAURI__.event;
+const { getCurrentWindow } = window.__TAURI__.window;
 
 const card = document.getElementById("card");
 const langEl = document.getElementById("lang");
@@ -10,18 +10,11 @@ const lockBtn = document.getElementById("lock");
 const gearBtn = document.getElementById("gear");
 const customCssEl = document.getElementById("custom-css");
 
+// Local read-only mirror of the backend settings. Replaced wholesale on every
+// "settings-changed" broadcast; never written back as a whole.
 let settings = null;
 
 // ---------- Appearance ----------
-function hexToRgba(hex, opacityPct) {
-  hex = hex.replace("#", "");
-  const r = parseInt(hex.slice(0, 2), 16);
-  const g = parseInt(hex.slice(2, 4), 16);
-  const b = parseInt(hex.slice(4, 6), 16);
-  const a = Math.max(0, Math.min(100, opacityPct)) / 100;
-  return `rgba(${r}, ${g}, ${b}, ${a})`;
-}
-
 function applyAppearance(s) {
   const base = 16 * (s.scale || 1);
   card.style.fontSize = base + "px";
@@ -31,8 +24,8 @@ function applyAppearance(s) {
   card.classList.toggle("pinned", !!s.pos_locked);
   updateDragRegion(!!s.pos_locked);
   lockBtn.style.display = (s.show_lock !== false) ? "flex" : "none";
-  if (document.querySelector(".stack")) {
-    const stack = document.querySelector(".stack");
+  const stack = document.querySelector(".stack");
+  if (stack) {
     stack.style.display = ((s.show_pin !== false) || (s.show_settings !== false)) ? "flex" : "none";
     pinBtn.style.display = (s.show_pin !== false) ? "flex" : "none";
     gearBtn.style.display = (s.show_settings !== false) ? "flex" : "none";
@@ -66,7 +59,7 @@ function applyStatus(lang, locked) {
 }
 
 // ---------- Context menu ----------
-card.addEventListener("contextmenu", async (e) => {
+card.addEventListener("contextmenu", (e) => {
   e.preventDefault();
   e.stopPropagation();
   invoke("open_settings");
@@ -75,18 +68,19 @@ card.addEventListener("contextmenu", async (e) => {
 // ---------- Actions ----------
 lockBtn.addEventListener("click", async (e) => {
   e.stopPropagation();
+  // The backend flips the lock, persists layout_locked and broadcasts.
   const locked = await invoke("toggle_lock");
   card.classList.toggle("locked", locked);
-  if (settings) { settings.layout_locked = locked; persist(); }
 });
 
 pinBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   if (!settings) return;
-  settings.pos_locked = !settings.pos_locked;
-  card.classList.toggle("pinned", settings.pos_locked);
-  updateDragRegion(settings.pos_locked);
-  persist();
+  const pos_locked = !settings.pos_locked;
+  settings.pos_locked = pos_locked;
+  card.classList.toggle("pinned", pos_locked);
+  updateDragRegion(pos_locked);
+  persist({ pos_locked });
 });
 
 gearBtn.addEventListener("click", (e) => {
@@ -94,8 +88,10 @@ gearBtn.addEventListener("click", (e) => {
   invoke("open_settings");
 });
 
-function persist() {
-  if (settings) invoke("save_settings", { settings });
+// Send only the changed fields; the backend merges them into its single copy
+// and broadcasts the result as "settings-changed" to every window.
+function persist(patch) {
+  return invoke("update_settings", { patch });
 }
 
 // ---------- Position persistence ----------
@@ -105,9 +101,10 @@ getCurrentWindow().onMoved(({ payload }) => {
   clearTimeout(moveTimer);
   moveTimer = setTimeout(async () => {
     const factor = await getCurrentWindow().scaleFactor();
-    settings.pos_x = Math.round(payload.x / factor);
-    settings.pos_y = Math.round(payload.y / factor);
-    persist();
+    persist({
+      pos_x: Math.round(payload.x / factor),
+      pos_y: Math.round(payload.y / factor),
+    });
   }, 400);
 });
 

@@ -103,3 +103,20 @@ pub fn apply_hkl_to(hwnd_val: isize, hkl: usize) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::lang_of_hkl;
+
+    #[test]
+    fn null_hkl_shows_placeholder() {
+        assert_eq!(lang_of_hkl(0), "--");
+    }
+
+    #[test]
+    fn maps_lcid_low_word_to_iso639() {
+        assert_eq!(lang_of_hkl(0x0409_0409), "EN"); // en-US
+        assert_eq!(lang_of_hkl(0x0422_0422), "UK"); // uk-UA
+        assert_eq!(lang_of_hkl(0xF002_0409), "EN"); // other layout, same language
+    }
+}

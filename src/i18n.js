@@ -98,3 +98,7 @@ function setUiLang(lang) {
   localStorage.setItem("ui_lang", lang);
   applyI18n(lang);
 }
+
+if (typeof module !== "undefined") {
+  module.exports = { I18N };
+}

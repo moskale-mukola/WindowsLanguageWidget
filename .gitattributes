@@ -1,0 +1,7 @@
+# Store text files with LF in the repo, whatever the local core.autocrlf is.
+# (The working copy may still be CRLF on Windows; git converts on checkout.)
+* text=auto
+
+# Binary assets: never touch line endings or diff them as text.
+*.png binary
+*.ico binary

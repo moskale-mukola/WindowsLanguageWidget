@@ -12,5 +12,5 @@ node_modules/
 # User state (generated at runtime in the OS config dir; never in-repo)
 settings.json
 
-# Internal handoff doc for Claude Code, not part of the public repo
-CONTEXT.md
+# Personal Claude Code permissions (shared project rules live in CLAUDE.md)
+.claude/settings.local.json
