@@ -19,6 +19,7 @@ const els = {
   hex: document.getElementById("hex"),
   aot: document.getElementById("aot"),
   autostart: document.getElementById("autostart"),
+  autoUpdate: document.getElementById("autoUpdate"),
   blockHotkeys: document.getElementById("blockHotkeys"),
   showLock: document.getElementById("showLock"),
   showPin: document.getElementById("showPin"),
@@ -80,6 +81,7 @@ function populateUI() {
   markActiveSwatch(settings.bg_color);
   els.aot.checked = settings.always_on_top;
   els.blockHotkeys.checked = settings.block_hotkeys === true;
+  els.autoUpdate.checked = settings.auto_update !== false;
   els.showLock.checked = settings.show_lock !== false;
   els.showPin.checked = settings.show_pin !== false;
   els.showSettings.checked = settings.show_settings !== false;
@@ -130,6 +132,11 @@ els.autostart.addEventListener("change", () => {
   invoke("set_autostart", { enabled: els.autostart.checked });
 });
 
+els.autoUpdate.addEventListener("change", () => {
+  apply({ auto_update: els.autoUpdate.checked });
+  if (els.autoUpdate.checked && pendingUpdate) installWhenIdle();
+});
+
 els.blockHotkeys.addEventListener("change", () => {
   apply({ block_hotkeys: els.blockHotkeys.checked });
 });
@@ -164,17 +171,203 @@ listen("autostart-changed", (e) => {
   els.autostart.checked = !!e.payload;
 });
 
-// ---------- Update check ----------
+// ---------- Updates ----------
+// Primary path: tauri-plugin-updater reads latest.json from the latest GitHub
+// release, verifies the installer's signature with the public key in
+// tauri.conf.json, and installs in place (the app restarts).
+// Fallback (offline, or an old release without latest.json): ask the GitHub
+// API and show a link to the release page.
+//
+// Release notes come from the CHANGELOG.md section of that version (the
+// release workflow puts it into the release body and latest.json).
 const REPO = "moskale-mukola/WindowsLanguageWidget";
+const AUTO_CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+const LOCKED_RETRY_MS = 60 * 1000;
 
 let currentVersion = "";
+let pendingUpdate = null; // Update object from the updater plugin
+let installing = false;
+
+const up = {
+  panel: document.getElementById("updatePanel"),
+  title: document.getElementById("updateTitle"),
+  notes: document.getElementById("updateNotes"),
+  install: document.getElementById("updateInstall"),
+  dismiss: document.getElementById("updateDismiss"),
+  progress: document.getElementById("updateProgress"),
+};
+
+function t(key, fallback) {
+  const dict = I18N[getUiLang()] || I18N.en;
+  return dict[key] || fallback;
+}
+
+// Opens in the system browser (WebView2 would open target=_blank in a bare
+// popup window inside the app).
+function externalLink(url, text) {
+  const a = document.createElement("a");
+  a.href = url;
+  a.textContent = text;
+  a.addEventListener("click", (e) => {
+    e.preventDefault();
+    window.__TAURI__.opener.openUrl(a.href);
+  });
+  return a;
+}
+
+// Render release notes with textContent only (see parseNotes in utils.js).
+function renderNotes(md, version) {
+  const blocks = parseNotes(md);
+  const nodes = [];
+  let list = null;
+  for (const b of blocks) {
+    if (b.type === "li") {
+      if (!list) nodes.push((list = document.createElement("ul")));
+      const li = document.createElement("li");
+      li.textContent = b.text;
+      list.appendChild(li);
+      continue;
+    }
+    list = null;
+    const el = document.createElement(b.type === "h" ? "h4" : "p");
+    el.textContent = b.text;
+    nodes.push(el);
+  }
+  if (!nodes.length) {
+    const p = document.createElement("p");
+    p.appendChild(externalLink(`https://github.com/${REPO}/releases/tag/v${version}`, t("notes_link", "Release notes")));
+    nodes.push(p);
+  }
+  up.notes.replaceChildren(...nodes);
+}
+
+function showPanel({ title, notes, version, installLabel, dismissLabel }) {
+  up.title.textContent = title;
+  renderNotes(notes, version);
+  up.install.hidden = !installLabel;
+  up.install.textContent = installLabel || "";
+  up.install.disabled = false;
+  up.dismiss.textContent = dismissLabel;
+  up.dismiss.disabled = false;
+  up.progress.textContent = "";
+  up.panel.hidden = false;
+}
+
+up.dismiss.addEventListener("click", () => {
+  up.panel.hidden = true;
+});
+up.install.addEventListener("click", () => {
+  if (pendingUpdate) installUpdate(pendingUpdate);
+});
+
+function showAvailable(update) {
+  showPanel({
+    title: t("update_title", "Update available:") + " v" + update.version,
+    notes: update.body,
+    version: update.version,
+    installLabel: t("update_now", "Install now"),
+    dismissLabel: t("update_later", "Later"),
+  });
+}
 
 async function checkForUpdate(manual) {
-  const verEl = document.getElementById("version");
   const statusEl = document.getElementById("updateStatus");
-  const dict = I18N[getUiLang()] || I18N.en;
-  verEl.textContent = "v" + currentVersion;
-  if (manual) statusEl.textContent = dict.checking || "Checking…";
+  document.getElementById("version").textContent = "v" + currentVersion;
+  if (installing) return;
+  if (manual) statusEl.textContent = t("checking", "Checking…");
+
+  let update = null;
+  try {
+    update = await window.__TAURI__.updater.check();
+  } catch (_) {
+    return checkGithubRelease(manual, statusEl);
+  }
+  if (!update) {
+    pendingUpdate = null;
+    statusEl.textContent = manual ? t("up_to_date", "Up to date") : "";
+    return;
+  }
+  pendingUpdate = update;
+  statusEl.textContent = t("update_available", "Update available:") + " v" + update.version;
+  if (manual || !settings || settings.auto_update === false) {
+    showAvailable(update);
+    if (manual) invoke("open_settings");
+  } else {
+    installWhenIdle();
+  }
+}
+
+// Automatic install, but never while the layout is locked: the user is
+// probably in a game, and the app restarts for a few seconds.
+async function installWhenIdle() {
+  if (installing || !pendingUpdate) return;
+  try {
+    const status = await invoke("get_status");
+    if (status.locked) {
+      setTimeout(installWhenIdle, LOCKED_RETRY_MS);
+      return;
+    }
+  } catch (_) {}
+  installUpdate(pendingUpdate);
+}
+
+async function installUpdate(update) {
+  if (installing) return;
+  installing = true;
+  if (up.panel.hidden) showAvailable(update);
+  up.install.disabled = true;
+  up.dismiss.disabled = true;
+  let total = 0;
+  let done = 0;
+  const show = () => {
+    const pct = total ? " " + Math.floor((done / total) * 100) + "%" : "";
+    up.progress.textContent = t("update_downloading", "Downloading…") + pct;
+  };
+  show();
+  try {
+    await update.download((ev) => {
+      if (ev.event === "Started") total = ev.data.contentLength || 0;
+      if (ev.event === "Progress") done += ev.data.chunkLength;
+      show();
+    });
+    up.progress.textContent = t("update_installing", "Installing… the app will restart");
+    // The updater ends the process itself (no normal exit path), so save
+    // settings and release the hotkey block first.
+    await invoke("set_updating", { updating: true });
+    await update.install();
+  } catch (_) {
+    await invoke("set_updating", { updating: false });
+    installing = false;
+    up.install.disabled = false;
+    up.dismiss.disabled = false;
+    up.progress.replaceChildren(
+      document.createTextNode(t("update_error", "Update failed.") + " "),
+      externalLink(`https://github.com/${REPO}/releases/latest`, t("update_manual", "Download manually"))
+    );
+    invoke("open_settings");
+  }
+}
+
+// First start after an update: show what changed, once.
+async function showWhatsNew(version) {
+  let notes = "";
+  try {
+    const res = await fetch(`https://api.github.com/repos/${REPO}/releases/tags/v${version}`, {
+      headers: { Accept: "application/vnd.github+json" },
+    });
+    if (res.ok) notes = (await res.json()).body || "";
+  } catch (_) {}
+  showPanel({
+    title: t("whats_new", "Updated to") + " v" + version,
+    notes,
+    version,
+    installLabel: null,
+    dismissLabel: t("ok", "OK"),
+  });
+  invoke("open_settings");
+}
+
+async function checkGithubRelease(manual, statusEl) {
   try {
     const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
       headers: { Accept: "application/vnd.github+json" },
@@ -183,25 +376,19 @@ async function checkForUpdate(manual) {
     const rel = await res.json();
     const latest = (rel.tag_name || "").replace(/^v/, "");
     if (latest && cmpVersions(latest, currentVersion) > 0) {
-      // Build the link with DOM APIs (not innerHTML): the response is remote
-      // data and this page can invoke backend commands.
-      const a = document.createElement("a");
       const url = String(rel.html_url || "");
-      a.href = url.startsWith("https://github.com/") ? url : `https://github.com/${REPO}/releases`;
-      // WebView2 would open target=_blank in its own bare popup window, so
-      // hand the URL to the system browser via the opener plugin instead.
-      a.addEventListener("click", (e) => {
-        e.preventDefault();
-        window.__TAURI__.opener.openUrl(a.href);
-      });
-      a.textContent = (dict.update_available || "Update available:") + " v" + latest;
-      statusEl.replaceChildren(a);
+      statusEl.replaceChildren(
+        externalLink(
+          url.startsWith("https://github.com/") ? url : `https://github.com/${REPO}/releases`,
+          t("update_available", "Update available:") + " v" + latest
+        )
+      );
     } else {
-      statusEl.textContent = manual ? (dict.up_to_date || "Up to date") : "";
+      statusEl.textContent = manual ? t("up_to_date", "Up to date") : "";
     }
   } catch (_) {
     // Offline or rate-limited.
-    statusEl.textContent = manual ? (dict.update_failed || "Check failed") : "";
+    statusEl.textContent = manual ? t("update_failed", "Check failed") : "";
   }
 }
 
@@ -216,6 +403,12 @@ async function checkForUpdate(manual) {
   els.autostart.checked = await invoke("get_autostart");
   try {
     currentVersion = await window.__TAURI__.app.getVersion();
-    checkForUpdate(false);
   } catch (_) {}
+  const updatedTo = await invoke("take_whats_new");
+  // Right after an update, show what changed and skip the startup check
+  // (the panel is shared; the next periodic check runs in 6 hours).
+  if (updatedTo) await showWhatsNew(updatedTo);
+  else checkForUpdate(false);
+  // This page lives for the whole app session (the window only hides).
+  setInterval(() => checkForUpdate(false), AUTO_CHECK_EVERY_MS);
 })();

@@ -27,22 +27,55 @@ Autostart SHALL be toggled from the tray or the settings panel, and both SHALL a
 - **WHEN** the settings panel is open and the user toggles Autostart in the tray
 - **THEN** the panel checkbox updates as well
 
-### Requirement: Update check
-The settings panel SHALL show the current version and check the latest GitHub release on open
-(silently) and on request (with status). A newer version SHALL be shown as a link that points
-only to github.com.
+### Requirement: Self-update
+The app SHALL check for a newer signed release (`latest.json` of the latest GitHub release)
+at startup, every 6 hours, and when the user clicks "Check for updates". It SHALL install only
+installers whose signature matches the public key built into the app. Installing SHALL release
+the hard block and save the settings first, and the app SHALL restart into the new version.
 
-#### Scenario: Newer release exists
-- **WHEN** the latest release tag is greater than the current version
-- **THEN** "Update available: vX.Y.Z" links to the release page
+#### Scenario: Update found with auto-update off
+- **WHEN** a newer version exists and "Install updates automatically" is off
+- **THEN** a panel at the top of the settings shows "Update available: vX.Y.Z", its release
+  notes, "Install now" and "Later"
 
-#### Scenario: Open the update link
-- **WHEN** the user clicks the update link
-- **THEN** the release page opens in the default system browser, not inside the app
+#### Scenario: Update found with auto-update on
+- **WHEN** a newer version exists, auto-update is on, and the layout is not locked
+- **THEN** it is downloaded and installed without asking, and the app restarts
 
-#### Scenario: Offline
-- **WHEN** the check fails during a manual check
-- **THEN** "Check failed" is shown, and nothing is shown for the silent check
+#### Scenario: Locked while an update is waiting
+- **WHEN** auto-update is on but the layout is locked
+- **THEN** nothing is installed until the layout is unlocked (checked every minute)
+
+#### Scenario: Update fails
+- **WHEN** downloading or installing fails
+- **THEN** the panel says so with a "Download manually" link, and the hard block state is restored
+
+#### Scenario: Manual check
+- **WHEN** the user clicks "Check for updates"
+- **THEN** the panel is shown if there is an update, otherwise "Up to date" or "Check failed"
+
+#### Scenario: Release without updater files
+- **WHEN** the latest release has no `latest.json` (or the check fails)
+- **THEN** the app falls back to the GitHub API and shows a link to the release page, which
+  opens in the default browser
+
+### Requirement: What's new
+On the first start after updating from an earlier version, the settings panel SHALL open
+and show "Updated to vX.Y.Z" with that release's notes, once. A fresh install SHALL NOT show it.
+
+#### Scenario: After an update
+- **WHEN** the app starts as 1.4.0 and last ran as 1.3.0
+- **THEN** the settings open with "Updated to v1.4.0" and the 1.4.0 notes; the next start does not show it
+
+### Requirement: Release notes come from the changelog
+The release body and the update notes SHALL be the `## [X.Y.Z]` section of `CHANGELOG.md`. The
+release build SHALL fail if that section is missing, if the tag doesn't match the app version,
+or if update signing isn't configured. Notes SHALL be rendered as plain text (headings, lists,
+paragraphs), never as HTML.
+
+#### Scenario: Missing changelog entry
+- **WHEN** a tag `v1.4.0` is pushed without a `## [1.4.0]` section
+- **THEN** the release workflow fails before building
 
 ### Requirement: Settings window lifecycle
 Closing the settings window SHALL hide it, not destroy it.

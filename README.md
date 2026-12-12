@@ -18,7 +18,8 @@ Built with [Tauri](https://tauri.app) (Rust + WebView2), so it stays light on RA
 - Ukrainian / English interface
 - One-click reset back to defaults
 - Single-instance: launching a second copy just surfaces the running one
-- Checks GitHub for a newer release and links to it from Settings
+- Updates itself: checks for new versions, shows what changed, and installs them automatically
+  (waits while the layout is locked) or with one click; signed and verified
 - Settings persist across restarts
 
 ## Install
@@ -112,14 +113,9 @@ How it works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Behavior specs live 
 
 ## Release
 
-Push a `v*` tag to trigger the CI build on GitHub:
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-The workflow builds on `windows-latest` (MSVC + WebView2 already present) and attaches the `.exe` to the Release.
+See [docs/RELEASE.md](docs/RELEASE.md): the one-time updater signing-key setup, and the per-release
+steps (changelog section, version bump, `v*` tag). CI tests, builds, signs and publishes the
+installer plus `latest.json`, which installed copies use to update themselves.
 
 ## License
 

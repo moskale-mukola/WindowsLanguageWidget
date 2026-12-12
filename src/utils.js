@@ -43,6 +43,32 @@ const THEME_PRESETS = {
   "futuristic": { bg_color: "0D0D14", radius: 8, opacity: 90 },
 };
 
+// Turn release notes (the CHANGELOG section in Markdown) into simple blocks
+// that the UI renders with textContent: no HTML from the network ever
+// reaches innerHTML. Supports headings, bullet lists (with indented
+// continuation lines) and paragraphs; inline ** and ` marks are dropped.
+function parseNotes(md) {
+  const blocks = [];
+  const clean = (s) => s.replace(/\*\*|`/g, "").trim();
+  for (const raw of String(md || "").replace(/\r\n/g, "\n").split("\n")) {
+    const line = raw.replace(/\s+$/, "");
+    const last = blocks[blocks.length - 1];
+    let m;
+    if (!line.trim()) {
+      if (last) last.closed = true;
+    } else if ((m = line.match(/^#{1,6}\s+(.*)$/))) {
+      blocks.push({ type: "h", text: clean(m[1]), closed: true });
+    } else if ((m = line.match(/^\s*[-*]\s+(.*)$/))) {
+      blocks.push({ type: "li", text: clean(m[1]) });
+    } else if (last && !last.closed && last.type !== "h") {
+      last.text += " " + clean(line);
+    } else {
+      blocks.push({ type: "p", text: clean(line) });
+    }
+  }
+  return blocks.map(({ type, text }) => ({ type, text }));
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { hexToRgba, normHex, cmpVersions, THEME_PRESETS };
+  module.exports = { hexToRgba, normHex, cmpVersions, THEME_PRESETS, parseNotes };
 }

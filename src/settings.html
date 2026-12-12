@@ -65,9 +65,38 @@
     .footer a:hover { text-decoration: underline; }
     .warn { color: #e6a23c; font-size: 11px; line-height: 1.5; margin: 2px 0 10px; }
     .warn code { font-family: Consolas, monospace; font-size: 10px; }
+    .sub { color: var(--muted); font-size: 11px; line-height: 1.5; margin: 2px 0 10px; }
+
+    /* Update / "What's new" panel, shown at the very top when relevant. */
+    .update-panel {
+      background: var(--panel); border: 1px solid var(--accent); border-radius: 8px;
+      padding: 12px 14px; margin-bottom: 18px;
+    }
+    .update-panel[hidden] { display: none; }
+    .update-title { font-weight: 600; margin-bottom: 8px; }
+    .notes { max-height: 220px; overflow-y: auto; font-size: 12px; line-height: 1.5; color: var(--fg); user-select: text; }
+    .notes h4 { font-size: 12px; color: var(--muted); margin: 8px 0 2px; font-weight: 600; }
+    .notes ul { margin: 0 0 4px 18px; }
+    .notes p { margin: 4px 0; }
+    .update-progress { color: var(--muted); font-size: 12px; margin-top: 8px; }
+    .update-progress:empty { display: none; }
+    #updateInstall { color: var(--accent); }
+    .update-panel a { color: var(--accent); }
   </style>
 </head>
 <body>
+  <!-- Filled by settings.js: an available update (notes + Install now), or
+       "Updated to vX" with notes on the first start after an update. -->
+  <div class="update-panel" id="updatePanel" hidden>
+    <div class="update-title" id="updateTitle"></div>
+    <div class="notes" id="updateNotes"></div>
+    <div class="btn-row">
+      <button id="updateInstall"></button>
+      <button id="updateDismiss"></button>
+    </div>
+    <div class="update-progress" id="updateProgress"></div>
+  </div>
+
   <div class="field">
     <label data-i18n="ui_lang">Interface language</label>
     <select id="uiLang">
@@ -121,6 +150,15 @@
   <div class="toggle-row">
     <span data-i18n="autostart">Start with Windows</span>
     <input type="checkbox" id="autostart" />
+  </div>
+
+  <div class="toggle-row">
+    <span data-i18n="auto_update">Install updates automatically</span>
+    <input type="checkbox" id="autoUpdate" />
+  </div>
+  <div class="sub" data-i18n="auto_update_hint">
+    Checks on start and every 6 hours. Installs only while the layout is not locked; the widget
+    restarts for a few seconds.
   </div>
 
   <div class="toggle-row">

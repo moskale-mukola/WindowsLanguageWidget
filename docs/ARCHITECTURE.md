@@ -118,6 +118,23 @@ widget with `ShowWindow(SW_MINIMIZE)` on an old build and restart.
 The subclass proc runs on the UI thread, and Tauri window calls block until the UI thread
 handles them, so the proc hands the work to a short-lived thread.
 
+## Updates (`tauri-plugin-updater`, driven from `settings.js`)
+
+The settings page loads at startup and lives for the whole session (the window only hides),
+so it runs the update logic: check on start and every 6 hours. If there is an update and
+`auto_update` is on, it calls `installWhenIdle` (it waits while `get_status().locked`, and
+retries every minute), then `download`, `set_updating(true)` and `install`. The NSIS installer runs in
+passive mode and restarts the app. If `auto_update` is off, or on a manual check, the
+panel at the top of the settings shows the notes and an "Install now" button.
+
+On the next start, `Settings::note_running_version` sees `last_version` change and fills
+`AppState.whats_new`. The settings page takes it, fetches that release's body from the GitHub API,
+and shows "Updated to vX" (once). Notes are rendered by `parseNotes` (utils.js) as plain text.
+
+Signing: the CI signs installers with `TAURI_SIGNING_PRIVATE_KEY`, and the app verifies them
+with `plugins.updater.pubkey`. Releases without `latest.json` fall back to a link from the
+GitHub API. See `docs/RELEASE.md`.
+
 ## Tauri commands
 
 | Command | Called by | Effect |
@@ -131,6 +148,8 @@ handles them, so the proc hands the work to a short-lived thread.
 | `set_always_on_top(value)` | settings | widget window flag |
 | `resize_widget(width,height)` | widget | fit the window to the pill |
 | `open_settings` / `quit_app` | both | |
+| `set_updating(updating)` | settings | before installing an update: save settings, release the hard block (the updater exits with `process::exit`, so `RunEvent::Exit` never runs); `false` undoes this if the install failed |
+| `take_whats_new` | settings | the version to show "Updated to" for, once after an update |
 
 Events: `layout` (backend to widget), `settings-changed` (backend to all), `autostart-changed`
 (tray to settings).

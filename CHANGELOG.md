@@ -32,6 +32,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **Automatic updates.** The app checks for a new version on start and every 6 hours, shows
+  what changed, and installs it: automatically (setting "Install updates automatically", on by
+  default, waits while the layout is locked) or with "Install now". After an update, the
+  settings open once with "Updated to vX.Y.Z" and the release notes. Updates are signed and
+  verified. Versions up to 1.2.0 can't update themselves: install this one by hand once.
 - Unit tests (Rust: settings, lock decisions, hotkey-pair detection, RunOnce command,
   layout names; JS: helpers, i18n/theme/version/command consistency) and a `Test` CI
   workflow (`npm test`). The release workflow runs the tests before building.

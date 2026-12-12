@@ -8,7 +8,7 @@ mod placement;
 mod settings;
 mod toggle;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -34,7 +34,15 @@ struct AppState {
     autostart_item: Mutex<Option<CheckMenuItem<Wry>>>,
     // Debounced settings.json writer (see settings::spawn_debounced).
     save_tx: OnceLock<Sender<()>>,
+    // Set at startup when this is the first run after an update; taken once
+    // by the settings panel to show "What's new".
+    whats_new: Mutex<Option<String>>,
 }
+
+/// True while an update is being installed: the updater ends the process
+/// with std::process::exit (no RunEvent::Exit), so the hard block is
+/// released up front and must not be re-engaged by the enforcement loop.
+static UPDATING: AtomicBool = AtomicBool::new(false);
 
 /// How long settings must stay unchanged before they are written to disk.
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -166,7 +174,7 @@ fn current_external(s: &mut Lock) -> (isize, usize) {
 /// Engage/release both hard-block layers (keyboard hook + registry) to
 /// match the current lock state. Idempotent, cheap when nothing changes.
 fn sync_block_layers(s: &Lock) {
-    let hard_block = s.hard_block();
+    let hard_block = s.hard_block() && !UPDATING.load(Ordering::Relaxed);
     hook::BLOCK_ACTIVE.store(hard_block, Ordering::Relaxed);
     toggle::set_blocked(hard_block);
 }
@@ -207,6 +215,25 @@ fn reset_settings(app: AppHandle, state: State<'_, Arc<AppState>>) -> Settings {
     state.lock.lock().unwrap().block_hotkeys = merged.block_hotkeys;
     commit_settings(&app, &state, &merged);
     merged
+}
+
+/// Called by the settings panel right before installing a downloaded update
+/// (`true`), and again with `false` if installing failed. Saves settings and
+/// gives the user's language hotkeys back, since the updater exits the
+/// process without running our normal exit path.
+#[tauri::command]
+fn set_updating(app: AppHandle, state: State<'_, Arc<AppState>>, updating: bool) {
+    UPDATING.store(updating, Ordering::Relaxed);
+    if updating {
+        flush_settings(&app, &state);
+    }
+    sync_block_layers(&state.lock.lock().unwrap());
+}
+
+/// The version to show "What's new" for, once per update (then None).
+#[tauri::command]
+fn take_whats_new(state: State<'_, Arc<AppState>>) -> Option<String> {
+    state.whats_new.lock().unwrap().take()
 }
 
 #[tauri::command]
@@ -401,6 +428,7 @@ fn main() {
         settings: Mutex::new(Settings::default()),
         autostart_item: Mutex::new(None),
         save_tx: OnceLock::new(),
+        whats_new: Mutex::new(None),
     });
     let exit_state = state.clone();
 
@@ -422,11 +450,16 @@ fn main() {
         // Opens links in the user's default browser (the update link). Scoped
         // to https://github.com/* in capabilities/default.json.
         .plugin(tauri_plugin_opener::init())
+        // Self-update from GitHub Releases (latest.json, signature-checked
+        // with the public key in tauri.conf.json). Driven from settings.js.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             get_settings,
             update_settings,
             reset_settings,
+            set_updating,
+            take_whats_new,
             get_autostart,
             set_autostart,
             get_status,
@@ -470,8 +503,14 @@ fn main() {
             }
 
             // Load persisted settings into memory, then restore lock state.
-            let settings = Settings::load(&settings_path(&handle));
+            let mut settings = Settings::load(&settings_path(&handle));
+            let current_version = handle.package_info().version.to_string();
+            let previous_version = settings.last_version.clone();
+            *state.whats_new.lock().unwrap() = settings.note_running_version(&current_version);
             *state.settings.lock().unwrap() = settings.clone();
+            if settings.last_version != previous_version {
+                settings.save(&settings_path(&handle));
+            }
             {
                 let (h, st) = (handle.clone(), state.clone());
                 let tx = settings::spawn_debounced(SAVE_DEBOUNCE, move || flush_settings(&h, &st));

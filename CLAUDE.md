@@ -45,6 +45,7 @@ and pull request. For releases, see "Release" below.
 | `src/utils.js` | Pure JS helpers shared by both windows and the Node tests |
 | `src/i18n.js` | `I18N` dictionaries (`en`, `uk`) + `applyI18n` |
 | `tests/*.test.js` | JS unit + cross-file consistency tests |
+| `scripts/changelog-section.js` | Prints one version's CHANGELOG section (release body and in-app update notes) |
 | `openspec/` | Specs (source of truth for behavior) and change proposals; see `docs/SDD.md` |
 | `docs/ARCHITECTURE.md` | How it works, in depth. Read it before touching threads, hooks or the registry |
 
@@ -111,8 +112,11 @@ A bug fix that restores specified behavior needs no proposal, but it needs a reg
 
 ## Release
 
-Bump the version in all three files, update `CHANGELOG.md`, then push a `v*` tag.
-`.github/workflows/build.yml` builds the NSIS installer and publishes a GitHub Release.
+Follow `docs/RELEASE.md`. In short: move `[Unreleased]` in `CHANGELOG.md` to `[X.Y.Z]`, bump
+the three version files, and push tag `vX.Y.Z`. `build.yml` tests, builds, signs and publishes,
+and installed apps update themselves. **`CHANGELOG.md` is user-facing**: its version section
+is shown inside the app as the update notes, so write entries for users, not developers.
+Never commit the updater private key. Only the public key goes into `tauri.conf.json`.
 
 ## Communication
 

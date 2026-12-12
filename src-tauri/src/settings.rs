@@ -38,6 +38,11 @@ pub struct Settings {
     // registry; guarded by a backup file and a RunOnce restore entry.
     // Win+Space and the taskbar indicator keep working either way.
     pub block_hotkeys: bool,
+    // Check for updates on start and every few hours, and install them
+    // automatically while the layout is not locked.
+    pub auto_update: bool,
+    // App version that last ran, to show "What's new" once after an update.
+    pub last_version: String,
 }
 
 impl Default for Settings {
@@ -58,6 +63,8 @@ impl Default for Settings {
             theme: "default".into(),
             custom_css: String::new(),
             block_hotkeys: false,
+            auto_update: true,
+            last_version: String::new(),
         }
     }
 }
@@ -114,8 +121,21 @@ impl Settings {
             pos_y: self.pos_y,
             layout_locked: self.layout_locked,
             pos_locked: self.pos_locked,
+            last_version: self.last_version.clone(),
             ..Settings::default()
         }
+    }
+
+    /// Record that `current` is running. Returns `Some(current)` when this is
+    /// the first start after an update from a known earlier version (show
+    /// "What's new"). A fresh install or the same version returns `None`.
+    pub fn note_running_version(&mut self, current: &str) -> Option<String> {
+        if self.last_version == current {
+            return None;
+        }
+        let upgraded = !self.last_version.is_empty();
+        self.last_version = current.to_string();
+        upgraded.then(|| current.to_string())
     }
 }
 
@@ -230,6 +250,22 @@ mod tests {
     }
 
     #[test]
+    fn whats_new_only_after_an_update() {
+        let mut s = Settings::default();
+        assert_eq!(s.note_running_version("1.3.0"), None, "fresh install");
+        assert_eq!(s.last_version, "1.3.0");
+        assert_eq!(s.note_running_version("1.3.0"), None, "same version");
+        assert_eq!(s.note_running_version("1.4.0"), Some("1.4.0".into()));
+        assert_eq!(s.note_running_version("1.4.0"), None, "shown once");
+    }
+
+    #[test]
+    fn auto_update_is_on_by_default() {
+        assert!(Settings::default().auto_update);
+        assert!(Settings::from_json("{}").auto_update);
+    }
+
+    #[test]
     fn reset_keeps_position_and_locks() {
         let s = Settings {
             pos_x: 5,
@@ -245,5 +281,14 @@ mod tests {
         assert!(r.layout_locked && r.pos_locked);
         assert_eq!(r.opacity, 100);
         assert!(!r.block_hotkeys);
+    }
+
+    #[test]
+    fn reset_keeps_last_version() {
+        let s = Settings {
+            last_version: "1.3.0".into(),
+            ..Settings::default()
+        };
+        assert_eq!(s.reset_preserving_state().last_version, "1.3.0");
     }
 }

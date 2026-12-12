@@ -9,7 +9,8 @@ User preferences, editable live from the settings panel and persisted across res
 The system SHALL persist these settings with these defaults: `scale` 1.0, `opacity` 100,
 `radius` 16, `bg_color` "1E1E1E", `always_on_top` true, `pos_x` 1000, `pos_y` 400,
 `layout_locked` false, `pos_locked` false, `show_lock`/`show_pin`/`show_settings` true,
-`theme` "default", `custom_css` "", `block_hotkeys` false.
+`theme` "default", `custom_css` "", `block_hotkeys` false, `auto_update` true,
+`last_version` "" (the version that last ran; kept by reset).
 
 #### Scenario: Missing or extra fields in the file
 - **WHEN** the settings file lacks some fields or contains unknown ones
