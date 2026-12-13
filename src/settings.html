@@ -82,13 +82,18 @@
     .update-progress:empty { display: none; }
     #updateInstall { color: var(--accent); }
     .rule { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
-    .rule input[type="text"] { flex: 1; min-width: 0; }
+    input[type="text"].plain {
+      width: 100%; background: var(--panel); color: var(--fg); border: 1px solid var(--line);
+      border-radius: 8px; padding: 8px 10px; font: inherit; outline: none;
+    }
+    input[type="text"].plain:focus { border-color: var(--accent); }
+    .rule input[type="text"].plain { flex: 1 1 auto; width: auto; min-width: 0; }
     .rule select { width: auto; flex: 0 0 auto; }
-    .rule label { display: flex; gap: 4px; align-items: center; color: var(--muted); font-size: 12px; }
-    .rule button { padding: 4px 8px; }
+    .rule label { display: flex; gap: 4px; align-items: center; color: var(--muted); font-size: 12px; flex: 0 0 auto; }
+    .rule button { width: auto; flex: 0 0 auto; padding: 8px 10px; }
     .hotkey-row { display: flex; gap: 8px; }
-    .hotkey-row input { flex: 1; }
-    input[type="text"].plain { background: var(--input, #2a2a2a); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+    .hotkey-row input { flex: 1 1 auto; }
+    .hotkey-row button { width: auto; flex: 0 0 auto; padding-left: 14px; padding-right: 14px; }
     .update-panel a { color: var(--accent); }
   </style>
 </head>

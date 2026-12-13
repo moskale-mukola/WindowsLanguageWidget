@@ -1,6 +1,6 @@
 {
   "name": "keyboardlanglock",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Keyboard layout widget with a change lock",
   "private": true,
   "scripts": {
