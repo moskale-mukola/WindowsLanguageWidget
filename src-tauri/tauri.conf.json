@@ -63,7 +63,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACE_WITH_CONTENTS_OF_windowslanguagewidget.key.pub",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEyMzU2MDRDMDVFNjg2RDAKUldUUWh1WUZUR0Exb2d2RTFkR0lmQUZoMDh3RUNvVUd6Ukx5T0RpN21QVUE3cnBSSXV1TGIzQ0wK",
       "endpoints": [
         "https://github.com/moskale-mukola/WindowsLanguageWidget/releases/latest/download/latest.json"
       ],
