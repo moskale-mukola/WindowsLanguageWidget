@@ -5,42 +5,34 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-### Fixed
-
-- **The widget could stay invisible on every start** (the process, tray and settings kept
-  working) until its settings were deleted. Every move event was saved as the position,
-  including system moves: a minimized window sits at -32000,-32000, and windows get moved
-  when a monitor is missing at logon. On start, that position was restored without any
-  check. Now the position is saved only when the user finishes dragging, and only if it is
-  on a monitor. On start the saved position is used only if it is on an existing monitor
-  (otherwise the widget goes to the primary monitor, and the saved spot is kept). After a
-  display change the widget returns to its spot once that monitor is back, and a minimized
-  widget restores itself. Existing broken settings files recover automatically.
-- Settings panel and widget no longer overwrite each other's settings. Before, changing
-  anything in Settings could reset the widget's saved position, pin state and lock state
-  to stale values (and unpin the widget immediately). The backend now holds the only copy
-  of the settings, and windows send just the fields they change.
-- Hard block now works on profiles where `HKCU\Keyboard Layout\Toggle` does not exist yet
-  (the key is created instead of the block silently doing nothing).
-- The crash-recovery `RunOnce` command is shorter, well under the 260-character limit
-  Windows applies to it.
-- The update-available link is built without `innerHTML`, only points to github.com, and
-  opens in the default browser (before, WebView2 opened it in its own bare popup window).
-- `settings.json` is written once changes settle (300 ms) instead of on every slider tick;
-  pending changes are flushed on exit.
-- `package.json` version synced with the app version.
+## [1.3.0] - 2026-12-13
 
 ### Added
 
-- **Automatic updates.** The app checks for a new version on start and every 6 hours, shows
-  what changed, and installs it: automatically (setting "Install updates automatically", on by
-  default, waits while the layout is locked) or with "Install now". After an update, the
-  settings open once with "Updated to vX.Y.Z" and the release notes. Updates are signed and
-  verified. Versions up to 1.2.0 can't update themselves: install this one by hand once.
-- Unit tests (Rust: settings, lock decisions, hotkey-pair detection, RunOnce command,
-  layout names; JS: helpers, i18n/theme/version/command consistency) and a `Test` CI
-  workflow (`npm test`). The release workflow runs the tests before building.
-- `CLAUDE.md`, `docs/ARCHITECTURE.md`, `docs/SDD.md` and OpenSpec specs in `openspec/`.
+- **Automatic updates.** The widget checks for new versions on start and every 6 hours,
+  shows what changed, and installs them. This happens automatically (Settings → "Install updates
+  automatically", on by default) or when you click "Install now". It never updates while the
+  layout is locked. After an update, Settings opens once with the list of changes.
+  Updates are signed and verified.
+- Note: version 1.2.0 and older can't update themselves. Install 1.3.0 by hand once.
+
+### Fixed
+
+- The widget no longer disappears after a restart, for example after moving it to another
+  monitor and rebooting. Before, it kept running (tray and settings worked) but stayed
+  invisible until its settings were deleted. If this happened to you, it fixes itself.
+  If a monitor is missing at startup, the widget shows on the main monitor and moves back
+  when that monitor returns.
+- Changing anything in Settings no longer resets the widget's position, pin or lock.
+- "Hard-block layout switch" now also works on Windows profiles that never changed the
+  language hotkey.
+- The update link opens in your browser instead of a window inside the app.
+- Dragging sliders no longer writes the settings file on every step.
+
+### For developers
+
+- Unit tests and a CI workflow, `CLAUDE.md`, architecture docs, and OpenSpec specs.
+  Release notes are taken from this file.
 
 ## [1.2.0] - 2026-07-14
 
