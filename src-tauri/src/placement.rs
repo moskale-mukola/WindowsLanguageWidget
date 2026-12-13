@@ -88,9 +88,35 @@ pub fn place(
         .unwrap_or_else(|| fallback(size, mons))
 }
 
+/// Does a window rectangle (left, top, right, bottom) cover a whole monitor
+/// rectangle? Fullscreen games do, maximized windows don't (the taskbar).
+pub fn covers_monitor(win: (i32, i32, i32, i32), mon: (i32, i32, i32, i32)) -> bool {
+    mon.2 > mon.0
+        && mon.3 > mon.1
+        && win.0 <= mon.0
+        && win.1 <= mon.1
+        && win.2 >= mon.2
+        && win.3 >= mon.3
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_means_the_whole_monitor() {
+        let mon = (0, 0, 2560, 1440);
+        assert!(covers_monitor((0, 0, 2560, 1440), mon));
+        assert!(
+            covers_monitor((-8, -8, 2568, 1448), mon),
+            "borders past the edges"
+        );
+        assert!(
+            !covers_monitor((0, 0, 2560, 1392), mon),
+            "maximized above the taskbar"
+        );
+        assert!(!covers_monitor((0, 0, 0, 0), (0, 0, 0, 0)), "empty monitor");
+    }
 
     // The owner's real layout: 3 monitors at 125%, the left one portrait at
     // negative x.

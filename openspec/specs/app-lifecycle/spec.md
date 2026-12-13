@@ -83,3 +83,25 @@ Closing the settings window SHALL hide it, not destroy it.
 #### Scenario: Close and reopen
 - **WHEN** the user closes the settings window and opens it again
 - **THEN** it appears immediately with its current state
+
+### Requirement: Tray shows layout and lock state
+The tray icon SHALL show the current layout's two-letter code, drawn differently while locked, and the
+tooltip SHALL name the layout and lock state. The tray menu SHALL have a "Lock layout" check item that
+toggles the lock like the widget's lock button.
+
+#### Scenario: Layout changes
+- **WHEN** the active window switches from EN to UK
+- **THEN** the tray icon shows "UK" and the tooltip says "UK"
+
+#### Scenario: Locked
+- **WHEN** the layout is locked to EN
+- **THEN** the icon uses the accent tile with a lock bar, the tooltip says "EN · locked", and "Lock layout" is checked
+
+### Requirement: Diagnostics log
+The app SHALL write a small log of its decisions (placement, lock changes, rules, hotkey, updates) to
+`app.log` in its config folder, keep it under about 2 MB, and never log keystrokes or window titles.
+The settings panel SHALL open that folder.
+
+#### Scenario: Log grows
+- **WHEN** app.log reaches 1 MB
+- **THEN** it is renamed to app.log.1 (replacing the old one) and a new app.log is started

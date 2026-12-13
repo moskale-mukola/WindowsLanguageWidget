@@ -36,9 +36,11 @@ and pull request. For releases, see "Release" below.
 | `src-tauri/src/main.rs` | App wiring: `AppState`, Tauri commands, tray, window setup, **enforcement thread** |
 | `src-tauri/src/settings.rs` | `Settings` struct, load/save, `apply_patch`, `reset_preserving_state` (pure, tested) |
 | `src-tauri/src/placement.rs` | Pure geometry: is a position on a monitor, where to put the widget, what to save (tested) |
-| `src-tauri/src/lock.rs` | `Lock` runtime state + pure decisions: `pick_external`, `needs_enforce`, `display_hkl` (tested) |
+| `src-tauri/src/lock.rs` | `Lock` runtime state + pure decisions: `pick_external`, `needs_enforce`, `display_hkl`, `pick_target`, per-app rules `match_rule`/`rule_step` (tested) |
 | `src-tauri/src/keyboard.rs` | Win32 layout access: read the foreground window's HKL, request a switch, HKL to "EN"/"UK" |
 | `src-tauri/src/hook.rs` | Low-level keyboard hook (breaks Alt+Shift/Ctrl+Shift) + foreground WinEvent hook |
+| `src-tauri/src/applog.rs` | Diagnostics log (`app.log`, rotated at 1 MB); `applog!` macro |
+| `src-tauri/src/tray_icon.rs` | Pure pixel code: tray icon with the layout letters and lock state (tested) |
 | `src-tauri/src/toggle.rs` | Registry hard block (`HKCU\Keyboard Layout\Toggle`), backup file + `RunOnce` crash recovery |
 | `src/index.html` + `widget.js` | The widget pill (themes are CSS in `index.html`) |
 | `src/settings.html` + `settings.js` | Settings panel |

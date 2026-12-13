@@ -104,6 +104,99 @@ pub fn apply_hkl_to(hwnd_val: isize, hkl: usize) {
     }
 }
 
+/// The installed keyboard layouts with their language codes, in the order
+/// Windows lists them (Settings → Language).
+pub fn installed_layouts() -> Vec<(usize, String)> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayoutList, HKL};
+    unsafe {
+        let n = GetKeyboardLayoutList(None);
+        if n <= 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![HKL::default(); n as usize];
+        let got = GetKeyboardLayoutList(Some(&mut buf)).max(0) as usize;
+        buf.truncate(got);
+        buf.into_iter()
+            .map(|h| (h.0 as usize, lang_of_hkl(h.0 as usize)))
+            .collect()
+    }
+}
+
+/// Executable file name of the process that owns a window, e.g.
+/// "game.exe" ("" if unknown). PROCESS_QUERY_LIMITED_INFORMATION is enough,
+/// and is granted even for elevated processes.
+pub fn process_exe_name(hwnd_val: isize) -> String {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if hwnd_val == 0 {
+        return String::new();
+    }
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(HWND(hwnd_val as *mut _), Some(&mut pid));
+        if pid == 0 {
+            return String::new();
+        }
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return String::new();
+        };
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok =
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+                .is_ok();
+        let _ = CloseHandle(h);
+        if !ok {
+            return String::new();
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.rsplit('\\').next().unwrap_or("").to_string()
+    }
+}
+
+/// Is this window fullscreen: covering its whole monitor, and not the
+/// desktop or the taskbar (which also span the screen)?
+pub fn is_fullscreen(hwnd_val: isize) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowRect};
+    if hwnd_val == 0 {
+        return false;
+    }
+    unsafe {
+        let hwnd = HWND(hwnd_val as *mut _);
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(hwnd, &mut class).max(0) as usize;
+        let class = String::from_utf16_lossy(&class[..n]);
+        if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+            return false;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return false;
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        crate::placement::covers_monitor(
+            (r.left, r.top, r.right, r.bottom),
+            (m.left, m.top, m.right, m.bottom),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::lang_of_hkl;

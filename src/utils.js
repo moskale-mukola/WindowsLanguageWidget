@@ -69,6 +69,26 @@ function parseNotes(md) {
   return blocks.map(({ type, text }) => ({ type, text }));
 }
 
+// Hotkey text ("Ctrl+Alt+L") from a keydown event, in the format the
+// backend's global-shortcut parser accepts. null while only modifiers are
+// held, or when no modifier is held (a bare key would block typing it).
+function comboFromEvent(e) {
+  const mods = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Super");
+  const code = e.code || "";
+  if (!mods.length || /^(Control|Alt|Shift|Meta|OS)(Left|Right)?$/.test(code)) return null;
+  let key = code;
+  let m;
+  if ((m = code.match(/^Key([A-Z])$/))) key = m[1];
+  else if ((m = code.match(/^Digit(\d)$/))) key = m[1];
+  else if (!/^(F\d{1,2}|Numpad\w+|Arrow\w+|Space|Home|End|PageUp|PageDown|Insert|Delete|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash)$/.test(code))
+    return null;
+  return [...mods, key].join("+");
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { hexToRgba, normHex, cmpVersions, THEME_PRESETS, parseNotes };
+  module.exports = { hexToRgba, normHex, cmpVersions, THEME_PRESETS, parseNotes, comboFromEvent };
 }

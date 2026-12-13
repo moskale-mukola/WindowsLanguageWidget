@@ -1,7 +1,7 @@
 // Run with: npm test  (Node's built-in test runner, no dependencies)
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { hexToRgba, normHex, cmpVersions, THEME_PRESETS } = require("../src/utils.js");
+const { hexToRgba, normHex, cmpVersions, THEME_PRESETS, comboFromEvent } = require("../src/utils.js");
 
 test("hexToRgba converts hex + opacity percent", () => {
   assert.equal(hexToRgba("1E1E1E", 100), "rgba(30, 30, 30, 1)");
@@ -35,4 +35,13 @@ test("every theme preset has a valid color, radius and opacity", () => {
     assert.ok(p.radius >= 0 && p.radius <= 30, `${name}: radius in slider range`);
     assert.ok(p.opacity >= 20 && p.opacity <= 100, `${name}: opacity in slider range`);
   }
+});
+
+test("comboFromEvent builds hotkey text the backend parses", () => {
+  assert.equal(comboFromEvent({ ctrlKey: true, altKey: true, code: "KeyL" }), "Ctrl+Alt+L");
+  assert.equal(comboFromEvent({ shiftKey: true, metaKey: true, code: "Digit5" }), "Shift+Super+5");
+  assert.equal(comboFromEvent({ ctrlKey: true, code: "F9" }), "Ctrl+F9");
+  assert.equal(comboFromEvent({ ctrlKey: true, code: "ControlLeft" }), null, "modifier only");
+  assert.equal(comboFromEvent({ code: "KeyL" }), null, "no modifier");
+  assert.equal(comboFromEvent({ ctrlKey: true, code: "IntlBackslash" }), null, "unsupported key");
 });

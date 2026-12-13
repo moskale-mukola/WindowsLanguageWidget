@@ -10,7 +10,8 @@ The system SHALL persist these settings with these defaults: `scale` 1.0, `opaci
 `radius` 16, `bg_color` "1E1E1E", `always_on_top` true, `pos_x` 1000, `pos_y` 400,
 `layout_locked` false, `pos_locked` false, `show_lock`/`show_pin`/`show_settings` true,
 `theme` "default", `custom_css` "", `block_hotkeys` false, `auto_update` true,
-`last_version` "" (the version that last ran; kept by reset).
+`last_version` "" (the version that last ran; kept by reset), `lock_lang` "" (current layout),
+`game_rules` [] (kept by reset), `lock_hotkey` "Ctrl+Alt+L", `hide_fullscreen` false.
 
 #### Scenario: Missing or extra fields in the file
 - **WHEN** the settings file lacks some fields or contains unknown ones

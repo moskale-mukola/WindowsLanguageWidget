@@ -43,6 +43,28 @@ pub struct Settings {
     pub auto_update: bool,
     // App version that last ran, to show "What's new" once after an update.
     pub last_version: String,
+    // Language the lock uses: "" = whatever layout is active when locking,
+    // or a code such as "EN" (see lock::pick_target).
+    pub lock_lang: String,
+    // Per-app rules: switch (and optionally lock) the layout when that app
+    // becomes the active window.
+    pub game_rules: Vec<GameRule>,
+    // Global hotkey that toggles the lock, e.g. "Ctrl+Alt+L"; "" = off.
+    pub lock_hotkey: String,
+    // Hide the widget while the active window is fullscreen.
+    pub hide_fullscreen: bool,
+}
+
+/// One per-app rule (settings panel: "Apps").
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct GameRule {
+    /// Executable file name, e.g. "game.exe" (matched case-insensitively).
+    pub exe: String,
+    /// Language code to switch to ("" = the lock language).
+    pub lang: String,
+    /// Also lock the layout while this app is active.
+    pub lock: bool,
 }
 
 impl Default for Settings {
@@ -65,6 +87,10 @@ impl Default for Settings {
             block_hotkeys: false,
             auto_update: true,
             last_version: String::new(),
+            lock_lang: String::new(),
+            game_rules: Vec::new(),
+            lock_hotkey: "Ctrl+Alt+L".into(),
+            hide_fullscreen: false,
         }
     }
 }
@@ -122,6 +148,8 @@ impl Settings {
             layout_locked: self.layout_locked,
             pos_locked: self.pos_locked,
             last_version: self.last_version.clone(),
+            // The app list is data the user typed in, not a preference.
+            game_rules: self.game_rules.clone(),
             ..Settings::default()
         }
     }
@@ -257,6 +285,25 @@ mod tests {
         assert_eq!(s.note_running_version("1.3.0"), None, "same version");
         assert_eq!(s.note_running_version("1.4.0"), Some("1.4.0".into()));
         assert_eq!(s.note_running_version("1.4.0"), None, "shown once");
+    }
+
+    #[test]
+    fn new_fields_have_safe_defaults_and_patch() {
+        let s = Settings::from_json(r#"{"scale":1.0}"#);
+        assert_eq!(s.lock_lang, "");
+        assert!(s.game_rules.is_empty());
+        assert_eq!(s.lock_hotkey, "Ctrl+Alt+L");
+        assert!(!s.hide_fullscreen);
+        let mut s = s;
+        s.apply_patch(&serde_json::json!({
+            "game_rules": [{"exe": "game.exe", "lang": "EN", "lock": true}, {"exe": "x.exe"}]
+        }))
+        .unwrap();
+        assert_eq!(s.game_rules.len(), 2);
+        assert!(s.game_rules[0].lock && !s.game_rules[1].lock);
+        assert!(s
+            .apply_patch(&serde_json::json!({"game_rules": "nope"}))
+            .is_err());
     }
 
     #[test]

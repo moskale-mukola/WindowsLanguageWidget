@@ -81,6 +81,14 @@
     .update-progress { color: var(--muted); font-size: 12px; margin-top: 8px; }
     .update-progress:empty { display: none; }
     #updateInstall { color: var(--accent); }
+    .rule { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+    .rule input[type="text"] { flex: 1; min-width: 0; }
+    .rule select { width: auto; flex: 0 0 auto; }
+    .rule label { display: flex; gap: 4px; align-items: center; color: var(--muted); font-size: 12px; }
+    .rule button { padding: 4px 8px; }
+    .hotkey-row { display: flex; gap: 8px; }
+    .hotkey-row input { flex: 1; }
+    input[type="text"].plain { background: var(--input, #2a2a2a); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
     .update-panel a { color: var(--accent); }
   </style>
 </head>
@@ -174,6 +182,33 @@
     Typing → Advanced keyboard settings → Input language hot keys.
   </div>
 
+  <h1 style="margin-top: 24px;" data-i18n="h_lock">Lock</h1>
+  <div class="field">
+    <label data-i18n="lock_lang">Lock to</label>
+    <select id="lockLang"><option value="" data-i18n="lock_lang_current">Current layout</option></select>
+  </div>
+  <div class="field">
+    <label data-i18n="lock_hotkey">Lock hotkey</label>
+    <div class="hotkey-row">
+      <input type="text" class="plain" id="hotkey" readonly data-i18n-placeholder="hotkey_placeholder" placeholder="Click and press keys" />
+      <button id="hotkeyClear" data-i18n="hotkey_clear">Turn off</button>
+    </div>
+    <div class="sub" data-i18n="hotkey_hint">Toggles the lock from anywhere, also inside games.</div>
+    <div class="warn" id="hotkeyError" data-i18n="hotkey_error" hidden>This hotkey could not be registered.</div>
+  </div>
+  <div class="toggle-row">
+    <span data-i18n="hide_fullscreen">Hide in fullscreen apps</span>
+    <input type="checkbox" id="hideFullscreen" />
+  </div>
+
+  <h1 style="margin-top: 24px;" data-i18n="h_apps">Apps</h1>
+  <div class="sub" data-i18n="apps_hint">When one of these apps becomes active, its language is switched.</div>
+  <div id="rules"></div>
+  <div class="btn-row">
+    <button id="addCurrentApp" data-i18n="add_current_app">Add current app</button>
+    <button id="addRule" data-i18n="add_rule">Add</button>
+  </div>
+
   <h1 style="margin-top: 24px;" data-i18n="h_buttons">Visible buttons</h1>
   <div class="toggle-row">
     <span data-i18n="btn_lock">Lock button</span>
@@ -201,6 +236,9 @@
   <div class="btn-row">
     <button id="checkUpdate" data-i18n="check_update">Check for updates</button>
     <button id="exitBtn" data-i18n="exit">Exit app</button>
+  </div>
+  <div class="btn-row">
+    <button id="openLog" data-i18n="open_log">Open log folder</button>
   </div>
 
   <div class="hint" data-i18n="hint">Changes apply instantly. Right-click the widget to open settings.</div>

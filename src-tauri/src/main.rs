@@ -1,12 +1,15 @@
 // Hide the console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod applog;
 mod hook;
 mod keyboard;
 mod lock;
 mod placement;
 mod settings;
 mod toggle;
+mod tray_icon;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -15,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WindowEvent, Wry};
 use tauri_plugin_autostart::ManagerExt;
 
@@ -37,6 +40,10 @@ struct AppState {
     // Set at startup when this is the first run after an update; taken once
     // by the settings panel to show "What's new".
     whats_new: Mutex<Option<String>>,
+    // Tray icon (redrawn with the layout and lock state) and its
+    // "Lock layout" check item.
+    tray: Mutex<Option<TrayIcon>>,
+    lock_item: Mutex<Option<CheckMenuItem<Wry>>>,
 }
 
 /// True while an update is being installed: the updater ends the process
@@ -120,6 +127,10 @@ fn place_widget(app: &AppHandle, keep_current: bool) {
         .filter(|_| keep_current)
         .unwrap_or((i32::MIN / 2, i32::MIN / 2));
     let target = placement::place(saved, considered, size, &mons);
+    applog!(
+        "place widget: saved {saved:?}, current {current:?}, keep_current {keep_current}, {} monitor(s) -> {target:?}",
+        mons.len()
+    );
     if Some(target) != current {
         let _ = w.set_position(tauri::PhysicalPosition::new(target.0, target.1));
     }
@@ -152,6 +163,7 @@ fn save_widget_position(app: &AppHandle) {
         cur.pos_y = y;
         cur.clone()
     };
+    applog!("widget dragged: saved position {x},{y}");
     commit_settings(app, &state, &merged);
 }
 
@@ -195,10 +207,15 @@ fn update_settings(
 ) -> Result<Settings, String> {
     let merged = {
         let mut cur = state.settings.lock().unwrap();
+        let before = cur.lock_hotkey.clone();
         cur.apply_patch(&patch)?;
-        cur.clone()
+        (cur.clone(), before)
     };
-    state.lock.lock().unwrap().block_hotkeys = merged.block_hotkeys;
+    let (merged, old_hotkey) = merged;
+    state.lock.lock().unwrap().mirror(&merged);
+    if merged.lock_hotkey != old_hotkey {
+        register_hotkey(&app, &merged.lock_hotkey);
+    }
     commit_settings(&app, &state, &merged);
     Ok(merged)
 }
@@ -212,7 +229,8 @@ fn reset_settings(app: AppHandle, state: State<'_, Arc<AppState>>) -> Settings {
         *cur = cur.reset_preserving_state();
         cur.clone()
     };
-    state.lock.lock().unwrap().block_hotkeys = merged.block_hotkeys;
+    state.lock.lock().unwrap().mirror(&merged);
+    register_hotkey(&app, &merged.lock_hotkey);
     commit_settings(&app, &state, &merged);
     merged
 }
@@ -224,6 +242,7 @@ fn reset_settings(app: AppHandle, state: State<'_, Arc<AppState>>) -> Settings {
 #[tauri::command]
 fn set_updating(app: AppHandle, state: State<'_, Arc<AppState>>, updating: bool) {
     UPDATING.store(updating, Ordering::Relaxed);
+    applog!("update: installing = {updating}");
     if updating {
         flush_settings(&app, &state);
     }
@@ -267,17 +286,30 @@ fn get_status(state: State<'_, Arc<AppState>>) -> serde_json::Value {
 }
 
 #[tauri::command]
-fn toggle_lock(app: AppHandle, state: State<'_, Arc<AppState>>) -> bool {
+fn toggle_lock(app: AppHandle) -> bool {
+    toggle_lock_from(&app, "widget")
+}
+
+/// The user toggles the lock (widget button, tray item or hotkey). Locking
+/// targets the lock language (lock::pick_target) and switches the window to
+/// it right away. A user action always takes over from a per-app rule.
+fn toggle_lock_from(app: &AppHandle, source: &str) -> bool {
+    let state = app.state::<Arc<AppState>>();
     let locked = {
         let mut s = state.lock.lock().unwrap();
         s.layout_locked = !s.layout_locked;
+        s.auto_locked = false;
         if s.layout_locked {
-            let (_, hkl) = current_external(&mut s);
-            s.target = hkl;
+            let (hwnd, hkl) = current_external(&mut s);
+            s.target = lock::pick_target(&s.lock_lang, &keyboard::installed_layouts(), hkl);
+            if lock::needs_enforce(hkl, s.target) {
+                keyboard::apply_hkl_to(hwnd, s.target);
+            }
         }
         sync_block_layers(&s);
         s.layout_locked
     };
+    applog!("lock {} by {source}", if locked { "on" } else { "off" });
     // Persist the lock state here (not from the widget) so it can't be
     // overwritten by another window's stale copy.
     let merged = {
@@ -285,8 +317,130 @@ fn toggle_lock(app: AppHandle, state: State<'_, Arc<AppState>>) -> bool {
         cur.layout_locked = locked;
         cur.clone()
     };
-    commit_settings(&app, &state, &merged);
+    commit_settings(app, &state, &merged);
     locked
+}
+
+/// Apply a per-app rule edge (see lock::rule_step): release a rule's lock
+/// when leaving its app; switch the language (and maybe lock) on entering.
+/// A lock set by a rule is not saved as `layout_locked`.
+fn apply_rule_step(st: &AppState, hwnd: isize, cur_hkl: usize, exe: &str, step: &lock::RuleStep) {
+    let mut s = st.lock.lock().unwrap();
+    if step.leave && s.auto_locked {
+        s.layout_locked = false;
+        s.auto_locked = false;
+        applog!("rule: left the app, lock off");
+    }
+    if let Some(rule) = &step.enter {
+        let lang = if rule.lang.is_empty() {
+            s.lock_lang.clone()
+        } else {
+            rule.lang.clone()
+        };
+        let target = lock::pick_target(&lang, &keyboard::installed_layouts(), cur_hkl);
+        if lock::needs_enforce(cur_hkl, target) {
+            keyboard::apply_hkl_to(hwnd, target);
+        }
+        if rule.lock && !s.layout_locked && target != 0 {
+            s.layout_locked = true;
+            s.auto_locked = true;
+            s.target = target;
+        }
+        applog!(
+            "rule {exe}: language {} -> {}, lock {}",
+            if lang.is_empty() { "current" } else { &lang },
+            keyboard::lang_of_hkl(target),
+            if s.auto_locked { "on" } else { "unchanged" }
+        );
+    }
+    sync_block_layers(&s);
+}
+
+/// (Re)register the global lock hotkey; "" turns it off. RegisterHotKey,
+/// not a keyboard hook: while registered, Windows delivers that combination
+/// only to us. Failure (taken by another app, bad text) is logged and shown
+/// in the settings panel.
+fn register_hotkey(app: &AppHandle, combo: &str) {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let combo = combo.trim();
+    if combo.is_empty() {
+        let _ = app.emit_to("settings", "hotkey-error", "");
+        return;
+    }
+    let res = gs.on_shortcut(combo, |app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed {
+            toggle_lock_from(app, "hotkey");
+        }
+    });
+    let err = res.err().map(|e| e.to_string()).unwrap_or_default();
+    applog!(
+        "hotkey {combo}: {}",
+        if err.is_empty() { "registered" } else { &err }
+    );
+    let _ = app.emit_to("settings", "hotkey-error", err);
+}
+
+/// Language codes of the installed layouts, for the "Lock to" and per-app
+/// language selects.
+#[tauri::command]
+fn list_layouts() -> Vec<String> {
+    let mut codes: Vec<String> = Vec::new();
+    for (_, code) in keyboard::installed_layouts() {
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+}
+
+/// Executable name of the app the user was last in (not our windows), for
+/// "Add current app".
+#[tauri::command]
+fn current_app_exe(state: State<'_, Arc<AppState>>) -> String {
+    let hwnd = state.lock.lock().unwrap().last_external_hwnd;
+    keyboard::process_exe_name(hwnd)
+}
+
+#[tauri::command]
+fn open_log_folder() {
+    if let Some(dir) = applog::dir() {
+        let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+    }
+}
+
+/// Redraw the tray icon, tooltip and "Lock layout" check for a new state.
+fn update_tray(state: &AppState, lang: &str, locked: bool) {
+    if let Some(tray) = state.tray.lock().unwrap().as_ref() {
+        let px = tray_icon::render(lang, locked);
+        let img = tauri::image::Image::new_owned(px, tray_icon::SIZE, tray_icon::SIZE);
+        let _ = tray.set_icon(Some(img));
+        let tip = if locked {
+            format!("{lang} · locked")
+        } else {
+            lang.to_string()
+        };
+        let _ = tray.set_tooltip(Some(format!("WindowsLanguageWidget: {tip}")));
+    }
+    if let Some(item) = state.lock_item.lock().unwrap().as_ref() {
+        let _ = item.set_checked(locked);
+    }
+}
+
+/// Show or hide the widget without activating it (hide-in-fullscreen).
+#[cfg(windows)]
+fn show_widget_native(hwnd: isize, show: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_HIDE, SW_SHOWNOACTIVATE};
+    if hwnd != 0 {
+        unsafe {
+            let _ = ShowWindowAsync(
+                HWND(hwnd as *mut _),
+                if show { SW_SHOWNOACTIVATE } else { SW_HIDE },
+            );
+        }
+    }
 }
 
 #[tauri::command]
@@ -377,6 +531,7 @@ unsafe extern "system" fn noactivate_subclass(
         }
         WM_DISPLAYCHANGE => {
             if let Some(app) = APP.get().cloned() {
+                applog!("display change");
                 std::thread::spawn(move || {
                     // Let the new monitor layout settle first.
                     std::thread::sleep(Duration::from_millis(500));
@@ -429,6 +584,8 @@ fn main() {
         autostart_item: Mutex::new(None),
         save_tx: OnceLock::new(),
         whats_new: Mutex::new(None),
+        tray: Mutex::new(None),
+        lock_item: Mutex::new(None),
     });
     let exit_state = state.clone();
 
@@ -453,6 +610,8 @@ fn main() {
         // Self-update from GitHub Releases (latest.json, signature-checked
         // with the public key in tauri.conf.json). Driven from settings.js.
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // Global lock hotkey (RegisterHotKey), see register_hotkey.
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             get_settings,
@@ -464,6 +623,9 @@ fn main() {
             set_autostart,
             get_status,
             toggle_lock,
+            list_layouts,
+            current_app_exe,
+            open_log_folder,
             set_always_on_top,
             resize_widget,
             open_settings,
@@ -502,9 +664,12 @@ fn main() {
                 s.widget_hwnd = widget_hwnd;
             }
 
+            applog::init(config_file(&handle, "app.log"));
+            let current_version = handle.package_info().version.to_string();
+            applog!("start v{current_version}");
+
             // Load persisted settings into memory, then restore lock state.
             let mut settings = Settings::load(&settings_path(&handle));
-            let current_version = handle.package_info().version.to_string();
             let previous_version = settings.last_version.clone();
             *state.whats_new.lock().unwrap() = settings.note_running_version(&current_version);
             *state.settings.lock().unwrap() = settings.clone();
@@ -519,12 +684,13 @@ fn main() {
             {
                 let mut s = state.lock.lock().unwrap();
                 s.layout_locked = settings.layout_locked;
-                s.block_hotkeys = settings.block_hotkeys;
+                s.mirror(&settings);
                 if s.layout_locked {
                     let (_, hkl) = current_external(&mut s);
-                    s.target = hkl;
+                    s.target = lock::pick_target(&s.lock_lang, &keyboard::installed_layouts(), hkl);
                 }
             }
+            register_hotkey(&handle, &settings.lock_hotkey);
 
             // Install the language-hotkey-breaking keyboard hook. It stays
             // installed for the app's lifetime; BLOCK_ACTIVE (synced by the
@@ -548,6 +714,14 @@ fn main() {
 
             // Tray icon + menu.
             let settings_i = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
+            let lock_i = CheckMenuItem::with_id(
+                app,
+                "lock",
+                "Lock layout",
+                true,
+                settings.layout_locked,
+                None::<&str>,
+            )?;
             let autostart_i = CheckMenuItem::with_id(
                 app,
                 "autostart",
@@ -558,19 +732,23 @@ fn main() {
             )?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_i = MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&settings_i, &autostart_i, &sep, &quit_i])?;
+            let menu = Menu::with_items(app, &[&lock_i, &settings_i, &autostart_i, &sep, &quit_i])?;
+            *state.lock_item.lock().unwrap() = Some(lock_i);
 
             // Share the check item with the settings panel (via AppState) and
             // with the tray click handler, so all three stay in sync.
             *state.autostart_item.lock().unwrap() = Some(autostart_i.clone());
             let autostart_tray = autostart_i.clone();
 
-            let _tray = TrayIconBuilder::new()
+            let tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("WindowsLanguageWidget")
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "settings" => show_settings_window(app),
+                    "lock" => {
+                        toggle_lock_from(app, "tray");
+                    }
                     "quit" => app.exit(0),
                     "autostart" => {
                         let mgr = app.autolaunch();
@@ -587,6 +765,7 @@ fn main() {
                     _ => {}
                 })
                 .build(app)?;
+            *state.tray.lock().unwrap() = Some(tray);
 
             // Background thread: enforce the lock and push layout updates.
             // Enforcement itself always acts on the real observed layout of
@@ -596,7 +775,39 @@ fn main() {
             let st = state.clone();
             std::thread::spawn(move || {
                 let mut last: Option<(String, bool)> = None;
+                // Per-app rules: the window we last looked at and its rule.
+                let mut last_hwnd = 0isize;
+                let mut cur_rule: Option<settings::GameRule> = None;
+                let mut widget_hidden = false;
                 loop {
+                    let (hwnd, cur_hkl, rules, hide_fs, widget) = {
+                        let mut s = st.lock.lock().unwrap();
+                        let (hwnd, cur_hkl) = current_external(&mut s);
+                        (
+                            hwnd,
+                            cur_hkl,
+                            s.rules.clone(),
+                            s.hide_fullscreen,
+                            s.widget_hwnd,
+                        )
+                    };
+                    if hwnd != last_hwnd {
+                        last_hwnd = hwnd;
+                        let exe = keyboard::process_exe_name(hwnd);
+                        let next = lock::match_rule(&rules, &exe).cloned();
+                        let step = lock::rule_step(cur_rule.as_ref(), next.as_ref());
+                        cur_rule = next;
+                        apply_rule_step(&st, hwnd, cur_hkl, &exe, &step);
+                    }
+                    #[cfg(windows)]
+                    {
+                        let hide = hide_fs && keyboard::is_fullscreen(hwnd);
+                        if hide != widget_hidden {
+                            widget_hidden = hide;
+                            show_widget_native(widget, !hide);
+                        }
+                    }
+
                     let (hwnd, cur_hkl, locked, target, can_enforce) = {
                         let mut s = st.lock.lock().unwrap();
                         // If our widget stole the foreground (WebView2 does this
@@ -625,6 +836,7 @@ fn main() {
                     let display = lock::display_hkl(locked, target, cur_hkl);
                     let cur = (keyboard::lang_of_hkl(display), locked);
                     if last.as_ref() != Some(&cur) {
+                        update_tray(&st, &cur.0, cur.1);
                         let _ = handle.emit_to(
                             "widget",
                             "layout",

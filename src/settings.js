@@ -28,7 +28,19 @@ const els = {
   resetBtn: document.getElementById("resetBtn"),
   checkUpdate: document.getElementById("checkUpdate"),
   exitBtn: document.getElementById("exitBtn"),
+  lockLang: document.getElementById("lockLang"),
+  hotkey: document.getElementById("hotkey"),
+  hotkeyClear: document.getElementById("hotkeyClear"),
+  hotkeyError: document.getElementById("hotkeyError"),
+  hideFullscreen: document.getElementById("hideFullscreen"),
+  rules: document.getElementById("rules"),
+  addCurrentApp: document.getElementById("addCurrentApp"),
+  addRule: document.getElementById("addRule"),
+  openLog: document.getElementById("openLog"),
 };
+
+// Language codes of the installed layouts (from the backend).
+let layouts = [];
 
 // Local mirror of the backend settings, refreshed from every
 // "settings-changed" broadcast (e.g. when the widget is moved or pinned).
@@ -86,6 +98,86 @@ function populateUI() {
   els.showPin.checked = settings.show_pin !== false;
   els.showSettings.checked = settings.show_settings !== false;
   els.customCss.value = settings.custom_css || "";
+  fillLangSelect(els.lockLang, settings.lock_lang || "", t("lock_lang_current", "Current layout"));
+  els.hotkey.value = settings.lock_hotkey || "";
+  els.hideFullscreen.checked = settings.hide_fullscreen === true;
+  renderRules();
+}
+
+// <select> with a "default" first option plus every installed language.
+// Keeps a saved code that is no longer installed, so it isn't lost silently.
+function fillLangSelect(sel, value, defaultLabel) {
+  const codes = layouts.includes(value) || !value ? layouts : [...layouts, value];
+  sel.replaceChildren();
+  const def = document.createElement("option");
+  def.value = "";
+  def.textContent = defaultLabel;
+  sel.appendChild(def);
+  for (const code of codes) {
+    const o = document.createElement("option");
+    o.value = code;
+    o.textContent = code;
+    sel.appendChild(o);
+  }
+  sel.value = value;
+}
+
+// ---------- Per-app rules ----------
+function saveRules(rules) {
+  apply({ game_rules: rules });
+}
+
+function renderRules() {
+  const rules = settings.game_rules || [];
+  els.rules.replaceChildren();
+  rules.forEach((rule, idx) => {
+    const row = document.createElement("div");
+    row.className = "rule";
+    const update = (patch) => {
+      // Read the live list: an earlier edit in this row already replaced it.
+      const cur = settings.game_rules || [];
+      const next = cur.map((r, i) => (i === idx ? { ...r, ...patch } : r));
+      saveRules(next);
+    };
+
+    const exe = document.createElement("input");
+    exe.type = "text";
+    exe.className = "plain";
+    exe.spellcheck = false;
+    exe.placeholder = t("rule_exe_placeholder", "game.exe");
+    exe.value = rule.exe;
+    exe.addEventListener("change", () => update({ exe: exe.value.trim() }));
+
+    const lang = document.createElement("select");
+    fillLangSelect(lang, rule.lang || "", t("rule_lang_default", "Lock language"));
+    lang.addEventListener("change", () => update({ lang: lang.value }));
+
+    const lockLabel = document.createElement("label");
+    const lock = document.createElement("input");
+    lock.type = "checkbox";
+    lock.checked = !!rule.lock;
+    lock.addEventListener("change", () => update({ lock: lock.checked }));
+    lockLabel.append(lock, document.createTextNode(t("rule_lock", "Lock")));
+
+    const del = document.createElement("button");
+    del.textContent = "✕";
+    del.title = t("remove", "Remove");
+    del.addEventListener("click", () => {
+      saveRules((settings.game_rules || []).filter((_, i) => i !== idx));
+      renderRules();
+    });
+
+    row.append(exe, lang, lockLabel, del);
+    els.rules.appendChild(row);
+  });
+}
+
+function addRule(exe) {
+  const rules = [...(settings.game_rules || [])];
+  if (exe && rules.some((r) => r.exe.toLowerCase() === exe.toLowerCase())) return;
+  rules.push({ exe: exe || "", lang: "", lock: true });
+  saveRules(rules);
+  renderRules();
 }
 
 // ---------- Wiring ----------
@@ -154,7 +246,49 @@ els.resetBtn.addEventListener("click", async () => {
   populateUI();
 });
 
-els.uiLang.addEventListener("change", () => setUiLang(els.uiLang.value));
+els.uiLang.addEventListener("change", () => {
+  setUiLang(els.uiLang.value);
+  populateUI(); // re-label the generated selects and rules
+});
+
+els.lockLang.addEventListener("change", () => apply({ lock_lang: els.lockLang.value }));
+
+els.hotkey.addEventListener("keydown", (e) => {
+  if (e.key === "Tab") return;
+  e.preventDefault();
+  if (e.key === "Escape") {
+    els.hotkey.value = settings.lock_hotkey || "";
+    els.hotkey.blur();
+    return;
+  }
+  const combo = comboFromEvent(e);
+  if (!combo) return;
+  els.hotkey.value = combo;
+  apply({ lock_hotkey: combo });
+  els.hotkey.blur();
+});
+
+els.hotkeyClear.addEventListener("click", () => {
+  els.hotkey.value = "";
+  apply({ lock_hotkey: "" });
+});
+
+els.hideFullscreen.addEventListener("change", () =>
+  apply({ hide_fullscreen: els.hideFullscreen.checked })
+);
+
+els.addRule.addEventListener("click", () => addRule(""));
+els.addCurrentApp.addEventListener("click", async () => {
+  const exe = await invoke("current_app_exe");
+  if (exe) addRule(exe);
+});
+
+els.openLog.addEventListener("click", () => invoke("open_log_folder"));
+
+// The backend reports whether the lock hotkey could be registered.
+listen("hotkey-error", (e) => {
+  els.hotkeyError.hidden = !e.payload;
+});
 
 els.checkUpdate.addEventListener("click", () => checkForUpdate(true));
 
@@ -398,6 +532,7 @@ async function checkGithubRelease(manual, statusEl) {
   els.uiLang.value = lang;
   applyI18n(lang);
   buildSwatches();
+  layouts = await invoke("list_layouts");
   settings = await invoke("get_settings");
   populateUI();
   els.autostart.checked = await invoke("get_autostart");

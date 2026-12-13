@@ -118,6 +118,31 @@ widget with `ShowWindow(SW_MINIMIZE)` on an old build and restart.
 The subclass proc runs on the UI thread, and Tauri window calls block until the UI thread
 handles them, so the proc hands the work to a short-lived thread.
 
+## Per-app rules, lock language, hotkey, fullscreen, tray
+
+- **Lock target.** Locking picks `lock::pick_target(lock_lang, installed layouts, current)`: the
+  first installed layout (`GetKeyboardLayoutList`) with that language code, or the current layout.
+- **Per-app rules.** The enforcement loop reads the exe name of the tracked external window
+  (`QueryFullProcessImageNameW`, with `PROCESS_QUERY_LIMITED_INFORMATION`, which also works for
+  elevated games) only when that window changes. `lock::rule_step` turns "rule before / rule now"
+  into *leave* (release a lock that a rule set: `Lock::auto_locked`) and *enter* (switch the
+  language, maybe lock). Rules act only on these edges, so a manual unlock inside a game holds.
+  A rule's lock is never written to `layout_locked`. Our own windows are skipped by
+  `last_external_hwnd`, so clicking the widget is not "leaving the game".
+- **Hotkey.** `tauri-plugin-global-shortcut` = `RegisterHotKey`, not a hook: Windows delivers the
+  combination only to us while it is registered. Re-registered when `lock_hotkey` changes; failure
+  is logged and sent to the settings panel as `hotkey-error`.
+- **Hide in fullscreen.** Each tick, if `hide_fullscreen`, the widget is hidden with
+  `ShowWindowAsync(SW_HIDE)` while the external window covers its whole monitor
+  (`placement::covers_monitor`; desktop and taskbar classes excluded) and shown with
+  `SW_SHOWNOACTIVATE` otherwise (never steals focus).
+- **Tray.** When the shown (layout, locked) pair changes, the loop redraws the tray icon from
+  `tray_icon::render` (5x7 bitmap font, 32x32 RGBA) and updates the tooltip and "Lock layout".
+- **Settings mirror.** The loop reads `lock_lang`, `rules`, `hide_fullscreen`, `block_hotkeys` from
+  `Lock` (`Lock::mirror`, called on every settings change), never from the settings mutex.
+- **Log.** `applog!` writes to `app.log` in the config dir (rotated to `app.log.1` at 1 MB):
+  start, placement, drags, display changes, lock changes and their source, rules, hotkey, updates.
+
 ## Updates (`tauri-plugin-updater`, driven from `settings.js`)
 
 The settings page loads at startup and lives for the whole session (the window only hides),
@@ -149,6 +174,7 @@ GitHub API. See `docs/RELEASE.md`.
 | `resize_widget(width,height)` | widget | fit the window to the pill |
 | `open_settings` / `quit_app` | both | |
 | `set_updating(updating)` | settings | before installing an update: save settings, release the hard block (the updater exits with `process::exit`, so `RunEvent::Exit` never runs); `false` undoes this if the install failed |
+| `list_layouts` / `current_app_exe` / `open_log_folder` | settings | installed language codes; exe of the last external app; opens the config folder |
 | `take_whats_new` | settings | the version to show "Updated to" for, once after an update |
 
 Events: `layout` (backend to widget), `settings-changed` (backend to all), `autostart-changed`

@@ -5,6 +5,22 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Per-app rules.** In Settings → Apps, add a game (or click "Add current app" right after
+  using it) and choose its language. When the game becomes active, the widget switches it to that
+  language and, if "Lock" is checked, locks it. When you leave the game, that lock is released.
+  If you unlock by hand inside the game, it stays unlocked until you leave and come back.
+- **Lock to a chosen language.** Settings → Lock → "Lock to": lock always to EN (for example)
+  instead of the language that happens to be active.
+- **Lock hotkey.** Ctrl+Alt+L toggles the lock from anywhere, also inside games. You can change it
+  or turn it off in Settings.
+- **Tray icon shows the layout.** It shows EN/UK, turns amber with a bar while locked, and the
+  tray menu has "Lock layout".
+- **Hide in fullscreen apps** (off by default): the widget hides while a fullscreen game is active.
+- **Diagnostics log.** The widget keeps a small log of what it did (`app.log`). Settings →
+  "Open log folder". Attach it when reporting a problem. It contains no keystrokes or window titles.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added
